@@ -267,17 +267,18 @@ function buildSplitBlueprints(
               ? 'Día 5 - Hombros & Brazos'
               : 'Día 5 - Full Body & Detalles';
 
+    const candidateDay5Slots: MuscleGroup[] = [
+      ...focusExtraMuscles,
+      'shoulders',
+      'rear_delts',
+      'triceps',
+      'biceps',
+      'abs',
+      'calves',
+    ];
     const day5Slots: MuscleGroup[] =
       focusExtraMuscles.length >= 2
-        ? [
-            ...focusExtraMuscles,
-            'shoulders',
-            'rear_delts',
-            'triceps',
-            'biceps',
-            'abs',
-            'calves',
-          ].slice(0, 8)
+        ? candidateDay5Slots.slice(0, 8)
         : ['shoulders', 'rear_delts', 'back', 'chest', 'triceps', 'biceps', 'quads', 'abs'];
 
     return {
