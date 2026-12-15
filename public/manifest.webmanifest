@@ -1,0 +1,60 @@
+{
+  "name": "START — Entrenamiento RPE & Progresión",
+  "short_name": "START RPE",
+  "description": "App de entrenamiento de fuerza e hipertrofia offline con perfiles independientes, Triple Progresión, DDP por serie, RPE y generador de rutinas.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#101010",
+  "lang": "es-MX",
+  "categories": ["fitness", "health", "sports"],
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Entrenar hoy",
+      "short_name": "Entrenar",
+      "description": "Abre la sesión activa y el motor de progresión RPE",
+      "url": "./?tab=entrenar"
+    },
+    {
+      "name": "Rutinas y Generador",
+      "short_name": "Rutinas",
+      "description": "Cambia de rutina o genera una nueva variación personalizada",
+      "url": "./?tab=rutinas"
+    },
+    {
+      "name": "PR Scoreboard",
+      "short_name": "PRs",
+      "description": "Consulta tus récords y 1RM estimado por perfil",
+      "url": "./?tab=prs"
+    }
+  ]
+}

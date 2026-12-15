@@ -1,0 +1,901 @@
+import { BASE_EXERCISE_CATALOG } from '../data/exerciseCatalog.ts';
+import {
+  createInitialProfiles,
+  createInitialRoutines,
+  PROFILE_1_ID,
+} from '../data/seedProfiles.ts';
+import type {
+  Equipment,
+  Exercise,
+  MuscleGroup,
+  PRRecord,
+  Profile,
+  ProgressionRecommendation,
+  RepQuality,
+  Routine,
+  RoutineDay,
+  RoutineExercise,
+  SetLog,
+  SetType,
+  WeightUnit,
+  WorkoutSession,
+} from '../domain/types.ts';
+import { getNextLpWeek } from '../engine/beastSlayerWaves.ts';
+import { computePrScoreboard } from '../engine/prScoreboard.ts';
+import { evaluateProgression } from '../engine/progressionEngine.ts';
+import { getNextRaiderWeek } from '../engine/raiderWaves.ts';
+import {
+  DB_SCHEMA_VERSION,
+  type AppDatabaseSnapshot,
+  type StorageAdapter,
+} from './types.ts';
+
+function generateId(prefix: string): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return `${prefix}-${globalThis.crypto.randomUUID()}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export interface CreateProfileInput {
+  name: string;
+  accentColor?: string;
+  weightUnit?: WeightUnit;
+  rpeTolerance?: number;
+  bodyweight?: number;
+}
+
+export interface UpdateProfilePatch {
+  name?: string;
+  accentColor?: string;
+  weightUnit?: WeightUnit;
+  rpeTolerance?: number;
+  bodyweight?: number;
+}
+
+export interface ExerciseFilter {
+  search?: string;
+  muscleGroup?: MuscleGroup;
+  equipment?: Equipment;
+}
+
+export interface CreateExerciseInput {
+  name: string;
+  muscleGroup: MuscleGroup;
+  equipment: Equipment;
+  defaultIncrementKg: number;
+  defaultIncrementLb: number;
+  isWeightedCalisthenics?: boolean;
+  notes?: string;
+}
+
+export interface CreateRoutineInput {
+  name: string;
+  description?: string;
+  scheduleNote?: string;
+  active?: boolean;
+  days?: RoutineDay[];
+}
+
+export interface UpdateRoutinePatch {
+  name?: string;
+  description?: string;
+  scheduleNote?: string;
+  active?: boolean;
+  days?: RoutineDay[];
+}
+
+export interface StartSessionInput {
+  profileId: string;
+  routineId: string;
+  routineDayId: string;
+  unit?: WeightUnit;
+  cycleWeek?: number;
+  isDeload?: boolean;
+  startedAt?: string;
+  notes?: string;
+}
+
+export interface LogSetInput {
+  routineExerciseId: string;
+  exerciseId: string;
+  type: SetType;
+  weight: number;
+  bodyweight?: number;
+  addedWeight?: number;
+  reps: number;
+  rpe?: number;
+  repQuality?: RepQuality;
+  durationSeconds?: number;
+  setIndex?: number;
+  notes?: string;
+  completedAt?: string;
+}
+
+export interface ListSessionsOptions {
+  routineId?: string;
+  routineDayId?: string;
+  completedOnly?: boolean;
+  limit?: number;
+}
+
+export interface CompleteSessionOptions {
+  completedAt?: string;
+  elapsedSeconds?: number;
+  isDeload?: boolean;
+  notes?: string;
+  /** Si es true, avanza automáticamente la semana en ejercicios top_set_backoff y linear_periodization completados. */
+  advanceTopSetWeeks?: boolean;
+}
+
+export class WorkoutRepository {
+  readonly adapter: StorageAdapter;
+
+  constructor(adapter: StorageAdapter) {
+    this.adapter = adapter;
+  }
+
+  /**
+   * Inicializa la base de datos de forma idempotente:
+   * - Si está vacía, precarga los 2 perfiles (Perfil 1 con Raider 2025, Perfil 2 vacío) y el catálogo base.
+   * - Si ya contiene datos, los conserva intactos.
+   */
+  async initialize(nowIso = new Date().toISOString()): Promise<void> {
+    const existingProfiles = await this.adapter.getAll('profiles');
+
+    if (existingProfiles.length === 0) {
+      const profiles = createInitialProfiles(nowIso);
+      const routines = createInitialRoutines(nowIso);
+      const exercises = BASE_EXERCISE_CATALOG.map((ex) => ({ ...ex }));
+
+      await this.adapter.replaceAll({
+        schemaVersion: DB_SCHEMA_VERSION,
+        activeProfileId: PROFILE_1_ID,
+        profiles,
+        exercises,
+        routines,
+        sessions: [],
+      });
+      return;
+    }
+
+    // Asegura que el catálogo base esté presente sin sobrescribir cambios del usuario
+    const existingExercises = await this.adapter.getAll('exercises');
+    const existingIds = new Set(existingExercises.map((e) => e.id));
+    const missingBase = BASE_EXERCISE_CATALOG.filter((e) => !existingIds.has(e.id));
+    if (missingBase.length > 0) {
+      await this.adapter.putMany(
+        'exercises',
+        missingBase.map((e) => ({ ...e })),
+      );
+    }
+
+    const activeProfileId = await this.adapter.getMeta<string>('activeProfileId');
+    if (!activeProfileId || !existingProfiles.some((p) => p.id === activeProfileId)) {
+      await this.adapter.setMeta('activeProfileId', existingProfiles[0]!.id);
+    }
+  }
+
+  // ==================== PROFILES ====================
+
+  async listProfiles(): Promise<Profile[]> {
+    const profiles = await this.adapter.getAll('profiles');
+    return profiles.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  async getProfile(profileId: string): Promise<Profile | undefined> {
+    return this.adapter.getById('profiles', profileId);
+  }
+
+  async getActiveProfileId(): Promise<string> {
+    const activeId = await this.adapter.getMeta<string>('activeProfileId');
+    const profiles = await this.listProfiles();
+    if (activeId && profiles.some((p) => p.id === activeId)) {
+      return activeId;
+    }
+    if (profiles.length === 0) {
+      throw new Error('No hay perfiles inicializados. Llama a initialize() primero.');
+    }
+    const fallbackId = profiles[0]!.id;
+    await this.adapter.setMeta('activeProfileId', fallbackId);
+    return fallbackId;
+  }
+
+  async getActiveProfile(): Promise<Profile> {
+    const id = await this.getActiveProfileId();
+    const profile = await this.getProfile(id);
+    if (!profile) {
+      throw new Error(`Perfil activo no encontrado: ${id}`);
+    }
+    return profile;
+  }
+
+  async setActiveProfile(profileId: string): Promise<Profile> {
+    const profile = await this.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+    await this.adapter.setMeta('activeProfileId', profileId);
+    return profile;
+  }
+
+  async createProfile(input: CreateProfileInput): Promise<Profile> {
+    const trimmedName = input.name.trim();
+    if (!trimmedName) {
+      throw new Error('El nombre del perfil es obligatorio.');
+    }
+
+    const profile: Profile = {
+      id: generateId('profile'),
+      name: trimmedName,
+      accentColor: input.accentColor ?? '#8b5cf6',
+      weightUnit: input.weightUnit ?? 'kg',
+      rpeTolerance: input.rpeTolerance ?? 0.5,
+      bodyweight: input.bodyweight,
+      createdAt: new Date().toISOString(),
+    };
+
+    await this.adapter.put('profiles', profile);
+    return profile;
+  }
+
+  async updateProfile(profileId: string, patch: UpdateProfilePatch): Promise<Profile> {
+    const existing = await this.getProfile(profileId);
+    if (!existing) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+
+    const updated: Profile = {
+      ...existing,
+      ...patch,
+      name: patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
+    };
+
+    await this.adapter.put('profiles', updated);
+    return updated;
+  }
+
+  async deleteProfile(profileId: string): Promise<void> {
+    const profiles = await this.listProfiles();
+    if (profiles.length <= 1) {
+      throw new Error('No se puede eliminar el último perfil existente.');
+    }
+    if (!profiles.some((p) => p.id === profileId)) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+
+    // Borrado en cascada aislado al perfil eliminado
+    const [routines, sessions] = await Promise.all([
+      this.adapter.getAll('routines'),
+      this.adapter.getAll('sessions'),
+    ]);
+
+    for (const r of routines) {
+      if (r.profileId === profileId) {
+        await this.adapter.delete('routines', r.id);
+      }
+    }
+    for (const s of sessions) {
+      if (s.profileId === profileId) {
+        await this.adapter.delete('sessions', s.id);
+      }
+    }
+    await this.adapter.delete('profiles', profileId);
+
+    const activeId = await this.adapter.getMeta<string>('activeProfileId');
+    if (activeId === profileId) {
+      const nextActive = profiles.find((p) => p.id !== profileId)!;
+      await this.adapter.setMeta('activeProfileId', nextActive.id);
+    }
+  }
+
+  // ==================== EXERCISES (SHARED CATALOG) ====================
+
+  async listExercises(filter?: ExerciseFilter): Promise<Exercise[]> {
+    const all = await this.adapter.getAll('exercises');
+    const search = filter?.search?.trim().toLowerCase();
+
+    return all
+      .filter((ex) => {
+        if (filter?.muscleGroup && ex.muscleGroup !== filter.muscleGroup) return false;
+        if (filter?.equipment && ex.equipment !== filter.equipment) return false;
+        if (search && !ex.name.toLowerCase().includes(search)) return false;
+        return true;
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async getExercise(exerciseId: string): Promise<Exercise | undefined> {
+    return this.adapter.getById('exercises', exerciseId);
+  }
+
+  async createCustomExercise(input: CreateExerciseInput): Promise<Exercise> {
+    const trimmed = input.name.trim();
+    if (!trimmed) {
+      throw new Error('El nombre del ejercicio es obligatorio.');
+    }
+
+    const exercise: Exercise = {
+      id: generateId('ex-custom'),
+      name: trimmed,
+      muscleGroup: input.muscleGroup,
+      equipment: input.equipment,
+      defaultIncrementKg: input.defaultIncrementKg,
+      defaultIncrementLb: input.defaultIncrementLb,
+      isWeightedCalisthenics: input.isWeightedCalisthenics,
+      isCustom: true,
+      notes: input.notes,
+    };
+
+    await this.adapter.put('exercises', exercise);
+    return exercise;
+  }
+
+  async updateExercise(
+    exerciseId: string,
+    patch: Partial<Omit<Exercise, 'id'>>,
+  ): Promise<Exercise> {
+    const existing = await this.getExercise(exerciseId);
+    if (!existing) {
+      throw new Error(`Ejercicio no encontrado: "${exerciseId}"`);
+    }
+    const updated: Exercise = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+    };
+    await this.adapter.put('exercises', updated);
+    return updated;
+  }
+
+  async deleteCustomExercise(exerciseId: string): Promise<void> {
+    const existing = await this.getExercise(exerciseId);
+    if (!existing) return;
+    if (!existing.isCustom) {
+      throw new Error('No se pueden eliminar ejercicios del catálogo base compartido.');
+    }
+    await this.adapter.delete('exercises', exerciseId);
+  }
+
+  // ==================== ROUTINES (PER PROFILE) ====================
+
+  async listRoutinesByProfile(profileId: string): Promise<Routine[]> {
+    const all = await this.adapter.getAll('routines');
+    return all
+      .filter((r) => r.profileId === profileId)
+      .sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+  }
+
+  async getActiveRoutine(profileId: string): Promise<Routine | undefined> {
+    const routines = await this.listRoutinesByProfile(profileId);
+    return routines.find((r) => r.active) ?? routines[0];
+  }
+
+  async getRoutine(routineId: string): Promise<Routine | undefined> {
+    return this.adapter.getById('routines', routineId);
+  }
+
+  private async deactivateOtherRoutines(profileId: string, exceptRoutineId: string): Promise<void> {
+    const siblings = await this.listRoutinesByProfile(profileId);
+    const nowIso = new Date().toISOString();
+    for (const r of siblings) {
+      if (r.id !== exceptRoutineId && r.active) {
+        await this.adapter.put('routines', { ...r, active: false, updatedAt: nowIso });
+      }
+    }
+  }
+
+  async createRoutine(profileId: string, input: CreateRoutineInput): Promise<Routine> {
+    const profile = await this.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+    const trimmed = input.name.trim();
+    if (!trimmed) {
+      throw new Error('El nombre de la rutina es obligatorio.');
+    }
+
+    const nowIso = new Date().toISOString();
+    const existingForProfile = await this.listRoutinesByProfile(profileId);
+    const shouldBeActive = input.active ?? existingForProfile.length === 0;
+
+    const routine: Routine = {
+      id: generateId('routine'),
+      profileId,
+      name: trimmed,
+      description: input.description,
+      scheduleNote: input.scheduleNote,
+      active: shouldBeActive,
+      days: input.days ?? [],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    if (shouldBeActive) {
+      await this.deactivateOtherRoutines(profileId, routine.id);
+    }
+
+    await this.adapter.put('routines', routine);
+    return routine;
+  }
+
+  async updateRoutine(routineId: string, patch: UpdateRoutinePatch): Promise<Routine> {
+    const existing = await this.getRoutine(routineId);
+    if (!existing) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+
+    const updated: Routine = {
+      ...existing,
+      ...patch,
+      name: patch.name !== undefined ? patch.name.trim() || existing.name : existing.name,
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (patch.active === true) {
+      await this.deactivateOtherRoutines(existing.profileId, routineId);
+    }
+
+    await this.adapter.put('routines', updated);
+    return updated;
+  }
+
+  async deleteRoutine(routineId: string): Promise<void> {
+    await this.adapter.delete('routines', routineId);
+  }
+
+  async cloneRoutineToProfile(
+    routineId: string,
+    targetProfileId: string,
+    newName?: string,
+  ): Promise<Routine> {
+    const source = await this.getRoutine(routineId);
+    if (!source) {
+      throw new Error(`Rutina origen no encontrada: "${routineId}"`);
+    }
+    const targetProfile = await this.getProfile(targetProfileId);
+    if (!targetProfile) {
+      throw new Error(`Perfil destino no encontrado: "${targetProfileId}"`);
+    }
+
+    const clonedDays: RoutineDay[] = source.days.map((day) => ({
+      ...day,
+      id: generateId('day'),
+      exercises: day.exercises.map((ex) => ({
+        ...ex,
+        id: generateId('re'),
+        progression: { ...ex.progression },
+      })),
+    }));
+
+    return this.createRoutine(targetProfileId, {
+      name: newName ?? `${source.name} (copia)`,
+      description: source.description,
+      scheduleNote: source.scheduleNote,
+      days: clonedDays,
+    });
+  }
+
+  async upsertRoutineDay(
+    routineId: string,
+    day: Omit<RoutineDay, 'id' | 'order'> & { id?: string; order?: number },
+  ): Promise<Routine> {
+    const routine = await this.getRoutine(routineId);
+    if (!routine) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+
+    const existingIdx = day.id ? routine.days.findIndex((d) => d.id === day.id) : -1;
+    const nextDays = [...routine.days];
+
+    if (existingIdx >= 0) {
+      const current = nextDays[existingIdx]!;
+      nextDays[existingIdx] = {
+        ...current,
+        ...day,
+        id: current.id,
+        order: day.order ?? current.order,
+      };
+    } else {
+      nextDays.push({
+        id: day.id ?? generateId('day'),
+        name: day.name.trim(),
+        order: day.order ?? routine.days.length + 1,
+        exercises: day.exercises,
+      });
+    }
+
+    nextDays.sort((a, b) => a.order - b.order);
+    return this.updateRoutine(routineId, { days: nextDays });
+  }
+
+  async deleteRoutineDay(routineId: string, dayId: string): Promise<Routine> {
+    const routine = await this.getRoutine(routineId);
+    if (!routine) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+    const filtered = routine.days
+      .filter((d) => d.id !== dayId)
+      .map((d, idx) => ({ ...d, order: idx + 1 }));
+    return this.updateRoutine(routineId, { days: filtered });
+  }
+
+  async upsertRoutineExercise(
+    routineId: string,
+    dayId: string,
+    exercise: Omit<RoutineExercise, 'id' | 'order'> & { id?: string; order?: number },
+  ): Promise<Routine> {
+    const routine = await this.getRoutine(routineId);
+    if (!routine) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+
+    const dayIdx = routine.days.findIndex((d) => d.id === dayId);
+    if (dayIdx < 0) {
+      throw new Error(`Día "${dayId}" no encontrado en rutina "${routineId}".`);
+    }
+
+    const day = routine.days[dayIdx]!;
+    const existingIdx = exercise.id
+      ? day.exercises.findIndex((e) => e.id === exercise.id)
+      : -1;
+    const nextExercises = [...day.exercises];
+
+    if (existingIdx >= 0) {
+      const current = nextExercises[existingIdx]!;
+      nextExercises[existingIdx] = {
+        ...current,
+        ...exercise,
+        id: current.id,
+        order: exercise.order ?? current.order,
+      };
+    } else {
+      nextExercises.push({
+        ...exercise,
+        id: exercise.id ?? generateId('re'),
+        order: exercise.order ?? day.exercises.length + 1,
+      });
+    }
+
+    nextExercises.sort((a, b) => a.order - b.order);
+    const nextDays = [...routine.days];
+    nextDays[dayIdx] = { ...day, exercises: nextExercises };
+    return this.updateRoutine(routineId, { days: nextDays });
+  }
+
+  async deleteRoutineExercise(
+    routineId: string,
+    dayId: string,
+    routineExerciseId: string,
+  ): Promise<Routine> {
+    const routine = await this.getRoutine(routineId);
+    if (!routine) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+    const dayIdx = routine.days.findIndex((d) => d.id === dayId);
+    if (dayIdx < 0) {
+      throw new Error(`Día "${dayId}" no encontrado en rutina "${routineId}".`);
+    }
+    const day = routine.days[dayIdx]!;
+    const filtered = day.exercises
+      .filter((e) => e.id !== routineExerciseId)
+      .map((e, idx) => ({ ...e, order: idx + 1 }));
+
+    const nextDays = [...routine.days];
+    nextDays[dayIdx] = { ...day, exercises: filtered };
+    return this.updateRoutine(routineId, { days: nextDays });
+  }
+
+  // ==================== WORKOUT SESSIONS & LOGGING ====================
+
+  async listSessionsByProfile(
+    profileId: string,
+    options?: ListSessionsOptions,
+  ): Promise<WorkoutSession[]> {
+    const all = await this.adapter.getAll('sessions');
+    const filtered = all
+      .filter((s) => {
+        if (s.profileId !== profileId) return false;
+        if (options?.routineId && s.routineId !== options.routineId) return false;
+        if (options?.routineDayId && s.routineDayId !== options.routineDayId) return false;
+        if (options?.completedOnly && !s.completedAt) return false;
+        return true;
+      })
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+
+    return options?.limit ? filtered.slice(0, options.limit) : filtered;
+  }
+
+  async getSession(sessionId: string): Promise<WorkoutSession | undefined> {
+    return this.adapter.getById('sessions', sessionId);
+  }
+
+  async startSession(input: StartSessionInput): Promise<WorkoutSession> {
+    const [profile, routine] = await Promise.all([
+      this.getProfile(input.profileId),
+      this.getRoutine(input.routineId),
+    ]);
+
+    if (!profile) {
+      throw new Error(`Perfil no encontrado: "${input.profileId}"`);
+    }
+    if (!routine || routine.profileId !== input.profileId) {
+      throw new Error(
+        `La rutina "${input.routineId}" no pertenece al perfil "${input.profileId}".`,
+      );
+    }
+    if (!routine.days.some((d) => d.id === input.routineDayId)) {
+      throw new Error(
+        `El día "${input.routineDayId}" no existe en la rutina "${routine.name}".`,
+      );
+    }
+
+    const session: WorkoutSession = {
+      id: generateId('session'),
+      profileId: input.profileId,
+      routineId: input.routineId,
+      routineDayId: input.routineDayId,
+      startedAt: input.startedAt ?? new Date().toISOString(),
+      unit: input.unit ?? profile.weightUnit,
+      cycleWeek: input.cycleWeek,
+      isDeload: input.isDeload,
+      notes: input.notes,
+      sets: [],
+    };
+
+    await this.adapter.put('sessions', session);
+    return session;
+  }
+
+  async logSet(sessionId: string, input: LogSetInput): Promise<SetLog> {
+    const session = await this.getSession(sessionId);
+    if (!session) {
+      throw new Error(`Sesión no encontrada: "${sessionId}"`);
+    }
+
+    const existingForExercise = session.sets.filter(
+      (s) => s.routineExerciseId === input.routineExerciseId,
+    );
+    const nextIndex = input.setIndex ?? existingForExercise.length + 1;
+
+    const effectiveWeight =
+      typeof input.bodyweight === 'number' && typeof input.addedWeight === 'number'
+        ? Number((input.bodyweight + input.addedWeight).toFixed(2))
+        : input.weight;
+
+    const setLog: SetLog = {
+      id: generateId('set'),
+      routineExerciseId: input.routineExerciseId,
+      exerciseId: input.exerciseId,
+      setIndex: nextIndex,
+      type: input.type,
+      weight: effectiveWeight,
+      bodyweight: input.bodyweight,
+      addedWeight: input.addedWeight,
+      reps: input.reps,
+      rpe: input.rpe,
+      repQuality: input.repQuality,
+      durationSeconds: input.durationSeconds,
+      notes: input.notes,
+      completedAt: input.completedAt ?? new Date().toISOString(),
+    };
+
+    await this.adapter.put('sessions', {
+      ...session,
+      sets: [...session.sets, setLog],
+    });
+    return setLog;
+  }
+
+  async updateSet(
+    sessionId: string,
+    setId: string,
+    patch: Partial<Omit<SetLog, 'id'>>,
+  ): Promise<SetLog> {
+    const session = await this.getSession(sessionId);
+    if (!session) {
+      throw new Error(`Sesión no encontrada: "${sessionId}"`);
+    }
+    const idx = session.sets.findIndex((s) => s.id === setId);
+    if (idx < 0) {
+      throw new Error(`Serie "${setId}" no encontrada en sesión "${sessionId}".`);
+    }
+
+    const updatedSet: SetLog = { ...session.sets[idx]!, ...patch, id: setId };
+    const nextSets = [...session.sets];
+    nextSets[idx] = updatedSet;
+
+    await this.adapter.put('sessions', { ...session, sets: nextSets });
+    return updatedSet;
+  }
+
+  async deleteSet(sessionId: string, setId: string): Promise<void> {
+    const session = await this.getSession(sessionId);
+    if (!session) return;
+    await this.adapter.put('sessions', {
+      ...session,
+      sets: session.sets.filter((s) => s.id !== setId),
+    });
+  }
+
+  async completeSession(
+    sessionId: string,
+    options?: CompleteSessionOptions,
+  ): Promise<WorkoutSession> {
+    const session = await this.getSession(sessionId);
+    if (!session) {
+      throw new Error(`Sesión no encontrada: "${sessionId}"`);
+    }
+
+    const completed: WorkoutSession = {
+      ...session,
+      completedAt: options?.completedAt ?? new Date().toISOString(),
+      elapsedSeconds: options?.elapsedSeconds ?? session.elapsedSeconds,
+      isDeload: options?.isDeload ?? session.isDeload,
+      notes: options?.notes ?? session.notes,
+    };
+    await this.adapter.put('sessions', completed);
+
+    if (options?.advanceTopSetWeeks) {
+      const routine = await this.getRoutine(session.routineId);
+      if (routine) {
+        let changed = false;
+        const nextDays = routine.days.map((day) => {
+          if (day.id !== session.routineDayId) return day;
+          const nextExercises = day.exercises.map((re) => {
+            const loggedWorking = completed.sets.some(
+              (s) =>
+                s.routineExerciseId === re.id &&
+                (s.type === 'top_set' || s.type === 'working'),
+            );
+            if (!loggedWorking) return re;
+
+            if (re.progression.type === 'top_set_backoff') {
+              changed = true;
+              return {
+                ...re,
+                progression: {
+                  ...re.progression,
+                  currentWeek: getNextRaiderWeek(re.progression.currentWeek),
+                },
+              };
+            }
+            if (re.progression.type === 'linear_periodization') {
+              changed = true;
+              return {
+                ...re,
+                progression: {
+                  ...re.progression,
+                  currentWeek: getNextLpWeek(
+                    re.progression.template,
+                    re.progression.currentWeek,
+                    re.progression.stopAtWeek5ForElbows,
+                  ),
+                },
+              };
+            }
+            return re;
+          });
+          return { ...day, exercises: nextExercises };
+        });
+
+        if (changed) {
+          await this.updateRoutine(routine.id, { days: nextDays });
+        }
+      }
+    }
+
+    return completed;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.adapter.delete('sessions', sessionId);
+  }
+
+  // ==================== PROGRESSION & PR INTEGRATION ====================
+
+  /**
+   * Calcula la recomendación de progresión para un ejercicio específico de un perfil,
+   * consultando únicamente el historial de sesiones de ese perfil.
+   */
+  async getExerciseRecommendation(
+    profileId: string,
+    routineId: string,
+    routineDayId: string,
+    routineExerciseId: string,
+    options?: { excludeSessionId?: string; completedOnly?: boolean; sessionDeload?: boolean },
+  ): Promise<ProgressionRecommendation> {
+    const [profile, routine] = await Promise.all([
+      this.getProfile(profileId),
+      this.getRoutine(routineId),
+    ]);
+
+    if (!profile) {
+      throw new Error(`Perfil no encontrado: "${profileId}"`);
+    }
+    if (!routine || routine.profileId !== profileId) {
+      throw new Error(`Rutina "${routineId}" no pertenece al perfil "${profileId}".`);
+    }
+
+    const day = routine.days.find((d) => d.id === routineDayId);
+    const routineExercise = day?.exercises.find((e) => e.id === routineExerciseId);
+    if (!routineExercise) {
+      throw new Error(`Ejercicio de rutina "${routineExerciseId}" no encontrado.`);
+    }
+
+    const [exercise, profileSessions] = await Promise.all([
+      this.getExercise(routineExercise.exerciseId),
+      this.listSessionsByProfile(profileId, {
+        completedOnly: options?.completedOnly ?? true,
+      }),
+    ]);
+
+    const recentSessions: SetLog[][] = [];
+    for (const session of profileSessions) {
+      if (options?.excludeSessionId && session.id === options.excludeSessionId) continue;
+      // Ignora sesiones de descarga puntual para no distorsionar la progresión normal (Q6)
+      if (session.isDeload) continue;
+
+      const byRoutineEx = session.sets.filter(
+        (s) => s.routineExerciseId === routineExercise.id && s.type !== 'warmup',
+      );
+      if (byRoutineEx.length > 0) {
+        recentSessions.push(session.sets.filter((s) => s.routineExerciseId === routineExercise.id));
+        continue;
+      }
+
+      // Fallback dentro del mismo perfil si cambió la rutina pero usó el mismo ejercicio
+      const byExerciseId = session.sets.filter(
+        (s) => s.exerciseId === routineExercise.exerciseId && s.type !== 'warmup',
+      );
+      if (byExerciseId.length > 0) {
+        recentSessions.push(
+          session.sets.filter((s) => s.exerciseId === routineExercise.exerciseId),
+        );
+      }
+    }
+
+    return evaluateProgression({
+      routineExercise,
+      exercise,
+      unit: profile.weightUnit,
+      rpeTolerance: profile.rpeTolerance,
+      sessionDeload: options?.sessionDeload,
+      profileBodyweight: profile.bodyweight,
+      recentSessions,
+    });
+  }
+
+  async getProfilePrScoreboard(profileId: string): Promise<PRRecord[]> {
+    const sessions = await this.listSessionsByProfile(profileId);
+    return computePrScoreboard(sessions, profileId);
+  }
+
+  // ==================== SNAPSHOT HELPERS ====================
+
+  async getSnapshot(): Promise<AppDatabaseSnapshot> {
+    const [profiles, exercises, routines, sessions, activeProfileId] = await Promise.all([
+      this.listProfiles(),
+      this.adapter.getAll('exercises'),
+      this.adapter.getAll('routines'),
+      this.adapter.getAll('sessions'),
+      this.getActiveProfileId(),
+    ]);
+
+    return {
+      schemaVersion: DB_SCHEMA_VERSION,
+      activeProfileId,
+      profiles,
+      exercises,
+      routines,
+      sessions,
+    };
+  }
+
+  async replaceSnapshot(snapshot: AppDatabaseSnapshot): Promise<void> {
+    await this.adapter.replaceAll(snapshot);
+  }
+}

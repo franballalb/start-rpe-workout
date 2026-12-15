@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#101010" />
+    <title>START RPE — Sin conexión</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: #000000;
+        color: #ffffff;
+        font-family: -apple-system, BlinkMacSystemFont, 'Inter', sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 380px;
+        background: #151515;
+        border: 1px solid #333333;
+        border-radius: 25px;
+        padding: 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        text-align: center;
+      }
+      .dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #28cd4f;
+        display: inline-block;
+        margin-right: 6px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+      }
+      p {
+        margin: 0;
+        font-size: 13px;
+        color: #999999;
+        line-height: 1.5;
+      }
+      button {
+        background: #28cd4f;
+        color: #000000;
+        border: none;
+        border-radius: 14px;
+        padding: 12px 18px;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div><span class="dot"></span><strong style="font-size:12px;color:#28cd4f;">START RPE · OFFLINE</strong></div>
+      <h1>Sin conexión a internet</h1>
+      <p>Tus perfiles, rutinas y sesiones siguen guardados localmente en IndexedDB. Vuelve a cargar la pantalla principal o reintenta cuando recuperes señal.</p>
+      <button type="button" onclick="window.location.href='./'">Abrir app local</button>
+    </main>
+  </body>
+</html>

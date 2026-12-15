@@ -1,0 +1,2129 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createBeastSlayerRoutine,
+  createRaider2025Routine,
+  createTheHunterRoutine,
+  createTheHybridRoutine,
+} from './data/seedProfiles.ts';
+import { calculateBackoffWeight } from './domain/rpe.ts';
+import type {
+  Equipment,
+  Exercise,
+  MuscleGroup,
+  PRRecord,
+  Profile,
+  ProgressionRecommendation,
+  RepQuality,
+  Routine,
+  RoutineDay,
+  RoutineExercise,
+  SetType,
+  WeightUnit,
+  WorkoutSession,
+} from './domain/types.ts';
+import {
+  BEAST_SLAYER_GUIDE_TIPS,
+  GYM_BAG_ESSENTIALS,
+  VOLUME_SELF_AUDIT_ITEMS,
+} from './engine/beastSlayerWaves.ts';
+import {
+  DURATION_PRESETS,
+  EQUIPMENT_PRESETS,
+  FOCUS_LABELS,
+  generateRoutineVariation,
+  type MuscleFocusOption,
+  type RoutineDurationOption,
+} from './engine/routineGenerator.ts';
+import {
+  isIosSafari,
+  isRunningStandalone,
+  type BeforeInstallPromptEventLike,
+} from './pwa/registerPwa.ts';
+import {
+  createBrowserWorkoutRepository,
+  exportAllBackup,
+  exportProfileBackup,
+  importBackup,
+  serializeBackup,
+} from './storage/index.ts';
+
+type TabId = 'entrenar' | 'rutinas' | 'prs' | 'historial';
+
+interface DraftSet {
+  id: string;
+  type: SetType;
+  label: string;
+  weight: number;
+  addedWeight?: number;
+  reps: number;
+  rpe: number;
+  repQuality: RepQuality;
+  durationSeconds?: number;
+  done: boolean;
+}
+
+const RPE_OPTIONS = [6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0];
+
+const MUSCLE_LABELS: Record<MuscleGroup, string> = {
+  chest: 'Pecho',
+  back: 'Espalda',
+  shoulders: 'Hombros',
+  rear_delts: 'Deltoide post.',
+  biceps: 'Bíceps',
+  triceps: 'Tríceps',
+  forearms: 'Antebrazo',
+  quads: 'Cuádriceps',
+  hamstrings: 'Femoral',
+  glutes: 'Glúteo',
+  adductors: 'Aductores',
+  abductors: 'Abductores',
+  calves: 'Gemelos',
+  abs: 'Abdomen',
+  lower_back: 'Espalda baja',
+  neck: 'Cuello',
+};
+
+function formatTime(sec: number): string {
+  const hrs = Math.floor(sec / 3600);
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return hrs > 0 ? `${hrs}:${m}:${s}` : `${m}:${s}`;
+}
+
+function formatDate(iso: string): string {
+  try {
+    return new Date(iso).toLocaleDateString('es-MX', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
+function strategyBadge(type: RoutineExercise['progression']['type']): string {
+  switch (type) {
+    case 'triple_progression':
+      return 'Triple Progresión';
+    case 'double_progression':
+      return 'Double Progression';
+    case 'dynamic_double':
+      return 'DDP (por serie)';
+    case 'top_set_backoff':
+      return 'Raider 2025';
+    case 'linear_periodization':
+      return 'Linear Periodization';
+    case 'cluster_set':
+      return 'Cluster Set (3–5m)';
+    case 'timed_reps':
+      return 'Reto Cronometrado';
+    case 'beat_the_books':
+      return 'Beat the Books';
+    case 'ascending_sets':
+      return 'Ascendente / Pump';
+    case 'amrap_sets':
+      return 'AMRAP';
+    case 'amrap_two_thirds':
+      return 'AMRAP + 2/3';
+    case 'myorep_match':
+      return 'Myorep Match';
+  }
+}
+
+export function App() {
+  const repoRef = useRef(createBrowserWorkoutRepository());
+  const repo = repoRef.current;
+
+  const [ready, setReady] = useState(false);
+  const [tab, setTab] = useState<TabId>('entrenar');
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string>('');
+  const [exercises, setExercises] = useState<Exercise[]>([]);
+  const [routines, setRoutines] = useState<Routine[]>([]);
+  const [sessions, setSessions] = useState<WorkoutSession[]>([]);
+  const [prs, setPrs] = useState<PRRecord[]>([]);
+  const [selectedDayId, setSelectedDayId] = useState<string>('');
+  const [recommendations, setRecommendations] = useState<
+    Record<string, ProgressionRecommendation>
+  >({});
+  const [drafts, setDrafts] = useState<Record<string, DraftSet[]>>({});
+  const [toast, setToast] = useState<string>('');
+
+  // Beast Slayer Session Tools: Stopwatch (60-90 min) + Rest Timer + Deload -10%
+  const [timerMode, setTimerMode] = useState<'stopwatch' | 'rest'>('stopwatch');
+  const [stopwatchSec, setStopwatchSec] = useState(0);
+  const [stopwatchRunning, setStopwatchRunning] = useState(false);
+  const [timerDefault, setTimerDefault] = useState(90);
+  const [timerSec, setTimerSec] = useState(90);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [sessionDeload, setSessionDeload] = useState(false);
+
+  // Catalog filter
+  const [catalogSearch, setCatalogSearch] = useState('');
+  const [catalogMuscle, setCatalogMuscle] = useState<string>('all');
+
+  // 7-point Volume Self-Audit state
+  const [auditChecks, setAuditChecks] = useState<Record<string, boolean>>({});
+  const [guideTab, setGuideTab] = useState<'audit' | 'guide'>('audit');
+
+  // Modals
+  const [modalMode, setModalMode] = useState<
+    'none' | 'backup' | 'settings' | 'new-routine' | 'audit' | 'generate'
+  >('none');
+  const [backupScope, setBackupScope] = useState<'all' | 'profile'>('all');
+  const [backupText, setBackupText] = useState('');
+  const [editProfileName, setEditProfileName] = useState('');
+  const [editProfileUnit, setEditProfileUnit] = useState<WeightUnit>('lb');
+  const [editProfileTol, setEditProfileTol] = useState(0.5);
+  const [editProfileBw, setEditProfileBw] = useState<string>('');
+  const [newRoutineName, setNewRoutineName] = useState('');
+  const [newRoutineDay, setNewRoutineDay] = useState('Día 1');
+
+  // Interactive "Generar Nueva Rutina" wizard state
+  const [genDays, setGenDays] = useState<number>(4);
+  const [genDuration, setGenDuration] = useState<RoutineDurationOption>('medium');
+  const [genEquipment, setGenEquipment] = useState<Equipment[]>([
+    ...EQUIPMENT_PRESETS.full_gym!.items,
+  ]);
+  const [genFocuses, setGenFocuses] = useState<MuscleFocusOption[]>([]);
+  const [genSeed, setGenSeed] = useState<number>(0);
+  const [genCustomName, setGenCustomName] = useState<string>('');
+  const [genPreview, setGenPreview] = useState<Routine | null>(null);
+
+  // Phase 5: PWA offline / install / update state
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEventLike | null>(null);
+  const [updateHandler, setUpdateHandler] = useState<(() => void) | null>(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(() => isRunningStandalone());
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(''), 2800);
+  }, []);
+
+  const refreshData = useCallback(async () => {
+    const [allProfiles, activeId, allExercises] = await Promise.all([
+      repo.listProfiles(),
+      repo.getActiveProfileId(),
+      repo.listExercises(),
+    ]);
+    const [profRoutines, profSessions, profPrs] = await Promise.all([
+      repo.listRoutinesByProfile(activeId),
+      repo.listSessionsByProfile(activeId),
+      repo.getProfilePrScoreboard(activeId),
+    ]);
+
+    setProfiles(allProfiles);
+    setActiveProfileId(activeId);
+    setExercises(allExercises);
+    setRoutines(profRoutines);
+    setSessions(profSessions);
+    setPrs(profPrs);
+
+    const activeRoutine = profRoutines.find((r) => r.active) ?? profRoutines[0];
+    if (activeRoutine && activeRoutine.days.length > 0) {
+      setSelectedDayId((prev) =>
+        activeRoutine.days.some((d) => d.id === prev) ? prev : activeRoutine.days[0]!.id,
+      );
+    } else {
+      setSelectedDayId('');
+    }
+  }, [repo]);
+
+  useEffect(() => {
+    // Soporta accesos directos PWA (?tab=entrenar|rutinas|prs|historial)
+    if (typeof window !== 'undefined') {
+      const paramTab = new URLSearchParams(window.location.search).get('tab');
+      if (
+        paramTab === 'entrenar' ||
+        paramTab === 'rutinas' ||
+        paramTab === 'prs' ||
+        paramTab === 'historial'
+      ) {
+        setTab(paramTab);
+      }
+    }
+    void (async () => {
+      await repo.initialize();
+      await refreshData();
+      setReady(true);
+    })();
+  }, [repo, refreshData]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      notify('Conexión restaurada.');
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      notify('Modo sin conexión activo · tus datos se guardan en IndexedDB.');
+    };
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEventLike);
+    };
+    const onAppInstalled = () => {
+      setInstallPrompt(null);
+      setIsStandalone(true);
+      notify('START RPE instalada en tu dispositivo.');
+    };
+    const onUpdateAvailable = (e: Event) => {
+      const detail = (e as CustomEvent<{ applyUpdate?: () => void }>).detail;
+      if (detail?.applyUpdate) {
+        setUpdateHandler(() => detail.applyUpdate!);
+      }
+    };
+    const onReadyOffline = () => {
+      notify('App lista para funcionar 100% offline.');
+    };
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    window.addEventListener('pwa-update-available', onUpdateAvailable);
+    window.addEventListener('pwa-ready-offline', onReadyOffline);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+      window.removeEventListener('pwa-update-available', onUpdateAvailable);
+      window.removeEventListener('pwa-ready-offline', onReadyOffline);
+    };
+  }, [notify]);
+
+  // Session stopwatch (Tip 1 Beast Slayer: 60-90 min after warmups)
+  useEffect(() => {
+    if (!stopwatchRunning) return;
+    const id = window.setInterval(() => {
+      setStopwatchSec((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [stopwatchRunning]);
+
+  // Rest timer
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => {
+      setTimerSec((prev) => {
+        if (prev <= 1) {
+          setTimerRunning(false);
+          notify('Descanso terminado — ¡listo para la siguiente serie!');
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning, notify]);
+
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
+    [profiles, activeProfileId],
+  );
+
+  const activeRoutine = useMemo(
+    () => routines.find((r) => r.active) ?? routines[0] ?? null,
+    [routines],
+  );
+
+  const activeDay: RoutineDay | null = useMemo(() => {
+    if (!activeRoutine) return null;
+    return activeRoutine.days.find((d) => d.id === selectedDayId) ?? activeRoutine.days[0] ?? null;
+  }, [activeRoutine, selectedDayId]);
+
+  const exerciseById = useMemo(
+    () => new Map(exercises.map((e) => [e.id, e])),
+    [exercises],
+  );
+
+  const filteredCatalog = useMemo(() => {
+    const q = catalogSearch.trim().toLowerCase();
+    return exercises.filter((ex) => {
+      if (catalogMuscle !== 'all' && ex.muscleGroup !== catalogMuscle) return false;
+      if (q && !ex.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [exercises, catalogSearch, catalogMuscle]);
+
+  // Recalcula recomendaciones y borrador inicial al cambiar perfil, rutina, día o Modo Descarga
+  useEffect(() => {
+    if (!ready || !activeProfile || !activeRoutine || !activeDay) return;
+    let cancelled = false;
+
+    void (async () => {
+      const nextRecs: Record<string, ProgressionRecommendation> = {};
+      const nextDrafts: Record<string, DraftSet[]> = {};
+
+      for (const re of activeDay.exercises) {
+        const rec = await repo.getExerciseRecommendation(
+          activeProfile.id,
+          activeRoutine.id,
+          activeDay.id,
+          re.id,
+          { sessionDeload },
+        );
+        nextRecs[re.id] = rec;
+
+        const exInfo = exerciseById.get(re.exerciseId);
+        const bw = activeProfile.bodyweight ?? 0;
+        const baseWeight = rec.suggestedWeight ?? (activeProfile.weightUnit === 'lb' ? 45 : 20);
+        const targetRpe = rec.suggestedTargetRpe;
+
+        if (re.progression.type === 'top_set_backoff') {
+          const boWeight =
+            rec.suggestedBackoffWeight ??
+            calculateBackoffWeight(baseWeight, activeProfile.weightUnit, re.progression.backoffPercent);
+          const boCount = rec.suggestedBackoffSets ?? re.progression.minBackoffSets;
+          const rows: DraftSet[] = [
+            {
+              id: `${re.id}-top`,
+              type: 'top_set',
+              label: 'Top',
+              weight: baseWeight,
+              reps: rec.suggestedRepRange.min,
+              rpe: targetRpe,
+              repQuality: 'clean',
+              done: false,
+            },
+          ];
+          for (let i = 1; i <= boCount; i++) {
+            rows.push({
+              id: `${re.id}-bo-${i}`,
+              type: 'backoff',
+              label: `BO ${i}`,
+              weight: boWeight,
+              reps: rec.suggestedBackoffReps ?? rec.suggestedRepRange.min,
+              rpe: Math.min(9.0, targetRpe),
+              repQuality: 'clean',
+              done: false,
+            });
+          }
+          nextDrafts[re.id] = rows;
+        } else if (re.progression.type === 'timed_reps') {
+          nextDrafts[re.id] = [
+            {
+              id: `${re.id}-timed-1`,
+              type: 'timed_challenge',
+              label: 'Reto',
+              weight: baseWeight,
+              reps: rec.suggestedRepRange.min,
+              rpe: targetRpe,
+              repQuality: 'clean',
+              durationSeconds: rec.suggestedDurationSeconds ?? re.initialTimeSeconds ?? 90,
+              done: false,
+            },
+          ];
+        } else if (re.progression.type === 'cluster_set') {
+          nextDrafts[re.id] = [
+            {
+              id: `${re.id}-cluster-1`,
+              type: 'cluster',
+              label: 'Cluster',
+              weight: baseWeight,
+              reps: 30,
+              rpe: targetRpe,
+              repQuality: 'clean',
+              durationSeconds: re.progression.durationMinutes * 60,
+              done: false,
+            },
+          ];
+        } else {
+          const count = rec.suggestedSets;
+          const defaultReps = re.initialRepsPreset ?? rec.suggestedRepRange.min;
+          nextDrafts[re.id] = Array.from({ length: count }, (_, i) => {
+            const setW = rec.suggestedPerSetWeights?.[i] ?? baseWeight;
+            const addedW =
+              exInfo?.isWeightedCalisthenics && bw > 0
+                ? Math.max(0, Number((setW - bw).toFixed(1)))
+                : undefined;
+            return {
+              id: `${re.id}-s-${i + 1}`,
+              type: re.progression.type === 'myorep_match' && i > 0 ? 'myorep_match' : 'working',
+              label: `S${i + 1}`,
+              weight: setW,
+              addedWeight: addedW,
+              reps: defaultReps,
+              rpe: targetRpe,
+              repQuality: 'clean',
+              done: false,
+            };
+          });
+        }
+      }
+
+      if (!cancelled) {
+        setRecommendations(nextRecs);
+        setDrafts(nextDrafts);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, activeProfile, activeRoutine, activeDay, sessions.length, sessionDeload, repo, exerciseById]);
+
+  const handleQuickProfileSwitch = async () => {
+    if (profiles.length < 2) return;
+    const idx = profiles.findIndex((p) => p.id === activeProfileId);
+    const next = profiles[(idx + 1) % profiles.length]!;
+    await repo.setActiveProfile(next.id);
+    setSessionDeload(false);
+    await refreshData();
+    notify(`Perfil activo: ${next.name} (${next.weightUnit})`);
+  };
+
+  const handleActivateRoutine = async (routineId: string, dayId?: string) => {
+    await repo.updateRoutine(routineId, { active: true });
+    await refreshData();
+    if (dayId) setSelectedDayId(dayId);
+    setTab('entrenar');
+    notify('Rutina activada.');
+  };
+
+  const handleSaveSession = async () => {
+    if (!activeProfile || !activeRoutine || !activeDay) return;
+
+    const session = await repo.startSession({
+      profileId: activeProfile.id,
+      routineId: activeRoutine.id,
+      routineDayId: activeDay.id,
+      unit: activeProfile.weightUnit,
+      isDeload: sessionDeload,
+    });
+
+    let count = 0;
+    for (const re of activeDay.exercises) {
+      const rows = drafts[re.id] ?? [];
+      const doneRows = rows.filter((r) => r.done);
+      const toLog = doneRows.length > 0 ? doneRows : rows;
+      const exInfo = exerciseById.get(re.exerciseId);
+
+      for (let i = 0; i < toLog.length; i++) {
+        const r = toLog[i]!;
+        if (r.reps <= 0) continue;
+        const bw =
+          exInfo?.isWeightedCalisthenics && activeProfile.bodyweight
+            ? activeProfile.bodyweight
+            : undefined;
+        await repo.logSet(session.id, {
+          routineExerciseId: re.id,
+          exerciseId: re.exerciseId,
+          setIndex: i + 1,
+          type: r.type,
+          weight: r.weight,
+          bodyweight: bw,
+          addedWeight: bw !== undefined ? r.addedWeight ?? 0 : undefined,
+          reps: r.reps,
+          rpe: r.rpe,
+          repQuality: r.repQuality,
+          durationSeconds: r.durationSeconds,
+        });
+        count += 1;
+      }
+    }
+
+    if (count === 0) {
+      await repo.deleteSession(session.id);
+      notify('Registra al menos una serie antes de guardar.');
+      return;
+    }
+
+    await repo.completeSession(session.id, {
+      advanceTopSetWeeks: !sessionDeload,
+      elapsedSeconds: stopwatchSec > 0 ? stopwatchSec : undefined,
+      isDeload: sessionDeload,
+    });
+    setStopwatchRunning(false);
+    setStopwatchSec(0);
+    setSessionDeload(false);
+    await refreshData();
+    notify(
+      `Sesión "${activeDay.name}" guardada (${count} series${sessionDeload ? ' · Descarga' : ''}).`,
+    );
+  };
+
+  const handleCloneTemplate = async (kind: 'beast' | 'hybrid' | 'hunter' | 'raider') => {
+    if (!activeProfile) return;
+    const tpl =
+      kind === 'beast'
+        ? createBeastSlayerRoutine(activeProfile.id)
+        : kind === 'hybrid'
+          ? createTheHybridRoutine(activeProfile.id)
+          : kind === 'hunter'
+            ? createTheHunterRoutine(activeProfile.id)
+            : createRaider2025Routine(activeProfile.id);
+
+    await repo.createRoutine(activeProfile.id, {
+      name: `${tpl.name} (${activeProfile.name})`,
+      description: tpl.description,
+      scheduleNote: tpl.scheduleNote,
+      active: true,
+      days: tpl.days,
+    });
+    await refreshData();
+    notify(`Plantilla ${tpl.name} clonada al perfil activo.`);
+  };
+
+  const openBackup = async (scope: 'all' | 'profile') => {
+    if (!activeProfile) return;
+    setBackupScope(scope);
+    const payload =
+      scope === 'all'
+        ? await exportAllBackup(repo)
+        : await exportProfileBackup(repo, activeProfile.id);
+    setBackupText(serializeBackup(payload));
+    setModalMode('backup');
+  };
+
+  const handleImportJson = async () => {
+    try {
+      await importBackup(repo, backupText);
+      await refreshData();
+      setModalMode('none');
+      notify('Respaldo JSON importado correctamente.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al importar JSON.');
+    }
+  };
+
+  const openSettings = () => {
+    if (!activeProfile) return;
+    setEditProfileName(activeProfile.name);
+    setEditProfileUnit(activeProfile.weightUnit);
+    setEditProfileTol(activeProfile.rpeTolerance);
+    setEditProfileBw(activeProfile.bodyweight ? String(activeProfile.bodyweight) : '');
+    setModalMode('settings');
+  };
+
+  const handleSaveProfileSettings = async () => {
+    if (!activeProfile) return;
+    const bwParsed = parseFloat(editProfileBw);
+    await repo.updateProfile(activeProfile.id, {
+      name: editProfileName,
+      weightUnit: editProfileUnit,
+      rpeTolerance: editProfileTol,
+      bodyweight: Number.isFinite(bwParsed) && bwParsed > 0 ? bwParsed : undefined,
+    });
+    await refreshData();
+    setModalMode('none');
+    notify('Ajustes de perfil guardados.');
+  };
+
+  const handleCreateRoutine = async () => {
+    if (!activeProfile || !newRoutineName.trim()) return;
+    await repo.createRoutine(activeProfile.id, {
+      name: newRoutineName.trim(),
+      active: true,
+      days: [
+        {
+          id: `day-${Date.now()}`,
+          name: newRoutineDay.trim() || 'Día 1',
+          order: 1,
+          exercises: [],
+        },
+      ],
+    });
+    setNewRoutineName('');
+    await refreshData();
+    setModalMode('none');
+    notify('Rutina creada en el perfil activo.');
+  };
+
+  const auditCheckedCount = VOLUME_SELF_AUDIT_ITEMS.filter((i) => auditChecks[i.id]).length;
+
+  if (!ready || !activeProfile) {
+    return (
+      <div className="app-shell">
+        <main className="view-container">
+          <p className="day-sub">Cargando perfiles y motor RPE…</p>
+        </main>
+      </div>
+    );
+  }
+
+  const targetDur = activeDay?.targetDurationMinutes;
+  const targetDurLabel = targetDur
+    ? targetDur.min === targetDur.max
+      ? `${targetDur.min} min`
+      : `${targetDur.min}–${targetDur.max} min`
+    : '60–90 min';
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="brand-profile">
+          <div className="app-mark" aria-label="START">
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              style={{ transform: 'rotate(-35deg)' }}
+            >
+              <line x1="6" y1="12" x2="18" y2="12" />
+              <rect x="3" y="8" width="3" height="8" rx="1" />
+              <rect x="18" y="8" width="3" height="8" rx="1" />
+            </svg>
+          </div>
+          <button
+            className="profile-switch"
+            type="button"
+            title="Cambiar perfil"
+            onClick={() => void handleQuickProfileSwitch()}
+          >
+            <span
+              className="profile-dot"
+              style={{ background: activeProfile.accentColor }}
+            />
+            <span className="profile-label">{activeProfile.name}</span>
+            <span className="unit-tag">{activeProfile.weightUnit}</span>
+          </button>
+        </div>
+
+        <div className="header-actions">
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="Auditoría y Guía"
+            title="Auditoría 7 pts y Guía Beast Slayer"
+            onClick={() => {
+              setGuideTab('audit');
+              setModalMode('audit');
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M9 11l3 3L22 4" />
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+            </svg>
+          </button>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="Respaldo JSON"
+            onClick={() => void openBackup('all')}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </button>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="Ajustes"
+            onClick={openSettings}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
+
+      <main className="view-container">
+        {!isOnline && (
+          <div className="rehydrate-banner" role="status">
+            <span>MODO SIN CONEXIÓN</span>
+            <span>Guardado local en IndexedDB</span>
+          </div>
+        )}
+        {updateHandler && (
+          <div className="rehydrate-banner" role="status">
+            <span>Nueva versión lista</span>
+            <button
+              type="button"
+              className="btn-chip"
+              style={{ padding: '4px 10px', fontSize: 11 }}
+              onClick={() => updateHandler()}
+            >
+              Actualizar
+            </button>
+          </div>
+        )}
+        {tab === 'entrenar' && (
+          <section className="view-panel" aria-label="Entrenar">
+            {!activeRoutine || !activeDay ? (
+              <div className="empty-state">
+                <h1 className="day-title">{activeProfile.name}</h1>
+                <p className="ex-meta">
+                  Este perfil inicia vacío. Crea tu rutina o clona una plantilla precargada.
+                </p>
+                <div className="inline-row">
+                  <button
+                    className="btn-primary-green"
+                    type="button"
+                    onClick={() => setModalMode('new-routine')}
+                  >
+                    ＋ Crear rutina
+                  </button>
+                  <button
+                    className="btn-chip"
+                    type="button"
+                    onClick={() => void handleCloneTemplate('hybrid')}
+                  >
+                    Clonar The Hybrid
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="day-header">
+                  <div>
+                    <h1 className="day-title">{activeDay.name}</h1>
+                    <p className="day-sub">
+                      <span className="status-dot" />
+                      {activeRoutine.name} · {activeDay.exercises.length} ejercicios · Meta{' '}
+                      {targetDurLabel}
+                    </p>
+                  </div>
+                  <button
+                    className="day-link-btn"
+                    type="button"
+                    onClick={() => setTab('rutinas')}
+                  >
+                    Cambiar →
+                  </button>
+                </div>
+
+                <div className="day-pills">
+                  {activeRoutine.days.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      className={`day-pill ${d.id === activeDay.id ? 'active' : ''}`}
+                      onClick={() => setSelectedDayId(d.id)}
+                    >
+                      {d.name}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="session-tools-row">
+                  <button
+                    type="button"
+                    className={`tool-pill ${sessionDeload ? 'active-deload' : ''}`}
+                    onClick={() => {
+                      setSessionDeload((prev) => !prev);
+                      notify(
+                        !sessionDeload
+                          ? 'Modo Descarga activado (-10% carga y menos series, Q6).'
+                          : 'Modo Descarga desactivado.',
+                      );
+                    }}
+                  >
+                    <span>{sessionDeload ? '●' : '○'}</span>
+                    <span>Descarga -10%</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-pill"
+                    onClick={() => {
+                      setGuideTab('audit');
+                      setModalMode('audit');
+                    }}
+                  >
+                    <span>Auditoría 7 pts ({auditCheckedCount}/7)</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tool-pill"
+                    onClick={() => {
+                      setGuideTab('guide');
+                      setModalMode('audit');
+                    }}
+                  >
+                    <span>Guía FAQ</span>
+                  </button>
+                </div>
+
+                <div className="timer-card">
+                  <div className="timer-top">
+                    <div className="timer-mode-tabs">
+                      <button
+                        type="button"
+                        className={`timer-mode-btn ${timerMode === 'stopwatch' ? 'active' : ''}`}
+                        onClick={() => setTimerMode('stopwatch')}
+                      >
+                        Sesión ({targetDurLabel})
+                      </button>
+                      <button
+                        type="button"
+                        className={`timer-mode-btn ${timerMode === 'rest' ? 'active' : ''}`}
+                        onClick={() => setTimerMode('rest')}
+                      >
+                        Descanso
+                      </button>
+                    </div>
+                    <span className="timer-label">
+                      {timerMode === 'stopwatch'
+                        ? stopwatchRunning
+                          ? 'Cronometrando'
+                          : 'Tras calentar'
+                        : timerRunning
+                          ? 'En curso'
+                          : timerSec === 0
+                            ? 'Listo'
+                            : 'Pausa'}
+                    </span>
+                  </div>
+
+                  {timerMode === 'stopwatch' ? (
+                    <>
+                      <div className="timer-display">{formatTime(stopwatchSec)}</div>
+                      <div className="timer-controls">
+                        <button
+                          className="btn-primary-green"
+                          type="button"
+                          onClick={() => setStopwatchRunning((r) => !r)}
+                        >
+                          {stopwatchRunning ? 'Pausar' : 'Iniciar sesión'}
+                        </button>
+                        <button
+                          className="btn-chip"
+                          type="button"
+                          onClick={() => {
+                            setStopwatchRunning(false);
+                            setStopwatchSec(0);
+                          }}
+                        >
+                          Reiniciar
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="timer-display">{formatTime(timerSec)}</div>
+                      <div className="timer-controls">
+                        <button
+                          className="btn-primary-green"
+                          type="button"
+                          onClick={() => setTimerRunning((r) => !r)}
+                        >
+                          {timerRunning ? 'Pausar' : 'Iniciar'}
+                        </button>
+                        <button
+                          className="btn-chip"
+                          type="button"
+                          onClick={() => setTimerSec((s) => Math.max(0, s - 15))}
+                        >
+                          -15s
+                        </button>
+                        <button
+                          className="btn-chip"
+                          type="button"
+                          onClick={() => setTimerSec((s) => s + 30)}
+                        >
+                          +30s
+                        </button>
+                        <button
+                          className="btn-chip"
+                          type="button"
+                          onClick={() => {
+                            setTimerRunning(false);
+                            setTimerSec(timerDefault);
+                          }}
+                        >
+                          {formatTime(timerDefault)}
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {activeDay.exercises.map((re) => {
+                  const rec = recommendations[re.id];
+                  const rows = drafts[re.id] ?? [];
+                  const lastRow = rows[rows.length - 1];
+                  const brakeActive =
+                    rec !== undefined &&
+                    rec.suggestedTargetRpe < 10 &&
+                    lastRow !== undefined &&
+                    lastRow.rpe >= 10;
+
+                  const exInfo = exerciseById.get(re.exerciseId);
+                  const exName = re.customLabel ?? exInfo?.name ?? re.exerciseId;
+                  const isTimedOrCluster =
+                    re.progression.type === 'timed_reps' || re.progression.type === 'cluster_set';
+                  const isCalisthenics = Boolean(exInfo?.isWeightedCalisthenics);
+
+                  return (
+                    <div key={re.id} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                      {re.rehydrateBefore && (
+                        <div className="rehydrate-banner" role="note">
+                          <span>RE-HYDRATE / NUTRICIÓN INTRA-ENTRENO</span>
+                          <span>Agua · Electrolitos · Carbs</span>
+                        </div>
+                      )}
+
+                      <article className="exercise-card">
+                        <div className="ex-header">
+                          <div>
+                            <h2 className="ex-name">{exName}</h2>
+                            <p className="ex-meta">
+                              {re.section ? `${re.section} · ` : ''}
+                              RPE {rec?.suggestedTargetRpe ?? 8}
+                              {re.restSeconds > 0 ? ` · Descanso ${formatTime(re.restSeconds)}` : ''}
+                            </p>
+                            <div className="ex-badges">
+                              {re.supersetGroup && !re.isCircuit && (
+                                <span className="tag-badge superset">
+                                  Superserie {re.supersetGroup}
+                                </span>
+                              )}
+                              {re.isCircuit && (
+                                <span className="tag-badge circuit">
+                                  {re.trackCircuitTime
+                                    ? 'CIRCUITO · Anotar tiempo total'
+                                    : 'CIRCUIT · Sin descanso'}
+                                </span>
+                              )}
+                              {re.isFloater && (
+                                <span className="tag-badge floater">FLOATER</span>
+                              )}
+                              {isCalisthenics && (
+                                <span className="tag-badge">BW + Lastre (Q4)</span>
+                              )}
+                              {re.alternativeProgression && (
+                                <span className="tag-badge">{re.alternativeProgression}</span>
+                              )}
+                              {re.videoUrl && (
+                                <a
+                                  href={re.videoUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="tag-badge superset"
+                                  style={{ textDecoration: 'none' }}
+                                >
+                                  Video técnica ↗
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                          <span className="method-chip">{strategyBadge(re.progression.type)}</span>
+                        </div>
+
+                        {re.notes && <p className="rec-note">{re.notes}</p>}
+                        {re.floaterRestriction && (
+                          <p className="rec-note">{re.floaterRestriction}</p>
+                        )}
+
+                        {rec && (
+                          <div className="rec-box">
+                            <span className="rec-kicker">Motor de progresión</span>
+                            <p className="rec-text">{rec.reason}</p>
+                            {rec.coachNote && <p className="rec-note">{rec.coachNote}</p>}
+                            {rec.suggestVolumeAudit && (
+                              <button
+                                type="button"
+                                className="text-link"
+                                style={{ alignSelf: 'flex-start', marginTop: 4 }}
+                                onClick={() => {
+                                  setGuideTab('audit');
+                                  setModalMode('audit');
+                                }}
+                              >
+                                Abrir auditoría de 7 puntos →
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {brakeActive && (
+                          <div className="rpe-brake-badge" role="status">
+                            <span className="brake-dot" />
+                            <span>
+                              <strong>Freno de seguridad RPE 10 activo:</strong> se mantendrá la
+                              carga hasta completar con reserva.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="set-head">
+                          <span />
+                          <span>
+                            {isCalisthenics && activeProfile.bodyweight
+                              ? `Total (${activeProfile.weightUnit})`
+                              : `Peso (${activeProfile.weightUnit})`}
+                          </span>
+                          <span>{isTimedOrCluster ? 'Reps tot.' : 'Reps'}</span>
+                          <span>RPE</span>
+                          <span />
+                        </div>
+
+                        <div className="set-list">
+                          {rows.map((row, idx) => (
+                            <div key={row.id}>
+                              <div
+                                className={`set-row ${row.done ? 'completed' : ''} ${
+                                  row.rpe >= 10 && (rec?.suggestedTargetRpe ?? 8) < 10
+                                    ? 'rpe-max'
+                                    : ''
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  className="check-btn"
+                                  aria-label="Completar serie"
+                                  onClick={() => {
+                                    const nextDone = !row.done;
+                                    setDrafts((prev) => ({
+                                      ...prev,
+                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                        i === idx ? { ...item, done: nextDone } : item,
+                                      ),
+                                    }));
+                                    if (nextDone && re.restSeconds > 0 && timerMode === 'rest') {
+                                      setTimerDefault(re.restSeconds);
+                                      setTimerSec(re.restSeconds);
+                                      setTimerRunning(true);
+                                    }
+                                  }}
+                                >
+                                  ✓
+                                </button>
+                                <input
+                                  className="set-input"
+                                  type="number"
+                                  step="0.5"
+                                  value={row.weight}
+                                  onChange={(e) => {
+                                    const val = parseFloat(e.target.value) || 0;
+                                    setDrafts((prev) => {
+                                      const list = [...(prev[re.id] ?? [])];
+                                      list[idx] = { ...list[idx]!, weight: val };
+                                      if (re.progression.type === 'top_set_backoff' && idx === 0) {
+                                        const bo = calculateBackoffWeight(
+                                          val,
+                                          activeProfile.weightUnit,
+                                          re.progression.backoffPercent,
+                                        );
+                                        for (let j = 1; j < list.length; j++) {
+                                          list[j] = { ...list[j]!, weight: bo };
+                                        }
+                                      }
+                                      return { ...prev, [re.id]: list };
+                                    });
+                                  }}
+                                />
+                                <input
+                                  className="set-input"
+                                  type="number"
+                                  value={row.reps}
+                                  onChange={(e) => {
+                                    const val = parseInt(e.target.value, 10) || 0;
+                                    setDrafts((prev) => ({
+                                      ...prev,
+                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                        i === idx ? { ...item, reps: val } : item,
+                                      ),
+                                    }));
+                                  }}
+                                />
+                                <select
+                                  className="rpe-select"
+                                  value={row.rpe.toFixed(1)}
+                                  onChange={(e) => {
+                                    const val = parseFloat(e.target.value) || 8;
+                                    setDrafts((prev) => ({
+                                      ...prev,
+                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                        i === idx ? { ...item, rpe: val } : item,
+                                      ),
+                                    }));
+                                  }}
+                                >
+                                  {RPE_OPTIONS.map((v) => (
+                                    <option key={v} value={v.toFixed(1)}>
+                                      {v.toFixed(1)}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  className="del-btn"
+                                  aria-label="Eliminar serie"
+                                  onClick={() => {
+                                    if (rows.length <= 1) return;
+                                    setDrafts((prev) => ({
+                                      ...prev,
+                                      [re.id]: (prev[re.id] ?? []).filter((_, i) => i !== idx),
+                                    }));
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+
+                              <div className="set-subrow">
+                                <button
+                                  type="button"
+                                  className={`quality-btn ${row.repQuality}`}
+                                  onClick={() => {
+                                    setDrafts((prev) => ({
+                                      ...prev,
+                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              repQuality:
+                                                item.repQuality === 'clean' ? 'sloppy' : 'clean',
+                                            }
+                                          : item,
+                                      ),
+                                    }));
+                                  }}
+                                >
+                                  {row.repQuality === 'clean' ? 'Reps limpias' : 'Técnica sucia'}
+                                </button>
+
+                                {isTimedOrCluster && (
+                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                                    <span>Tiempo (s)</span>
+                                    <input
+                                      className="inline-sec-input"
+                                      type="number"
+                                      value={row.durationSeconds ?? 90}
+                                      onChange={(e) => {
+                                        const sec = parseInt(e.target.value, 10) || 0;
+                                        setDrafts((prev) => ({
+                                          ...prev,
+                                          [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                            i === idx ? { ...item, durationSeconds: sec } : item,
+                                          ),
+                                        }));
+                                      }}
+                                    />
+                                  </label>
+                                )}
+
+                                {isCalisthenics && activeProfile.bodyweight && (
+                                  <span>
+                                    BW {activeProfile.bodyweight} +{' '}
+                                    {Math.max(0, Number((row.weight - activeProfile.bodyweight).toFixed(1)))}{' '}
+                                    lastre
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="set-footer">
+                          <div className="chips-row">
+                            <span className="info-chip highlight">
+                              RPE {rec?.suggestedTargetRpe ?? 8}
+                            </span>
+                            {rec?.suggestedPerSetWeights && (
+                              <span className="info-chip">
+                                {rec.suggestedPerSetWeights.join(' / ')} {activeProfile.weightUnit}
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="add-set-btn"
+                            onClick={() => {
+                              const last = rows[rows.length - 1];
+                              setDrafts((prev) => ({
+                                ...prev,
+                                [re.id]: [
+                                  ...(prev[re.id] ?? []),
+                                  {
+                                    id: `${re.id}-extra-${Date.now()}`,
+                                    type:
+                                      re.progression.type === 'top_set_backoff'
+                                        ? 'backoff'
+                                        : 'working',
+                                    label: `S${rows.length + 1}`,
+                                    weight: last?.weight ?? 0,
+                                    reps: last?.reps ?? 10,
+                                    rpe: Math.min(9.0, last?.rpe ?? 8),
+                                    repQuality: 'clean',
+                                    done: false,
+                                  },
+                                ],
+                              }));
+                            }}
+                          >
+                            ＋ Serie
+                          </button>
+                        </div>
+                      </article>
+                    </div>
+                  );
+                })}
+
+                {activeDay.cardioNote && (
+                  <div className="rehydrate-banner" role="note">
+                    <span>CARDIO FINAL · ZONA 2</span>
+                    <span style={{ textAlign: 'right' }}>{activeDay.cardioNote}</span>
+                  </div>
+                )}
+
+                <button
+                  className="btn-primary-green full"
+                  type="button"
+                  onClick={() => void handleSaveSession()}
+                >
+                  Finalizar y guardar sesión
+                </button>
+              </>
+            )}
+          </section>
+        )}
+
+        {tab === 'rutinas' && (
+          <section className="view-panel" aria-label="Rutinas">
+            <div className="day-header">
+              <div>
+                <h1 className="day-title">Rutinas y Catálogo</h1>
+                <p className="day-sub">
+                  {activeProfile.name} · {routines.length} rutina(s) · {exercises.length} ejercicios
+                </p>
+              </div>
+            </div>
+            <div className="inline-row">
+              <button
+                className="btn-primary-green"
+                type="button"
+                onClick={() => {
+                  setGenPreview(null);
+                  setGenSeed(0);
+                  setGenCustomName('');
+                  setModalMode('generate');
+                }}
+              >
+                ✦ Generar Nueva Rutina
+              </button>
+              <button
+                className="btn-chip"
+                type="button"
+                onClick={() => setModalMode('new-routine')}
+              >
+                ＋ Rutina manual
+              </button>
+              <button
+                className="btn-chip"
+                type="button"
+                onClick={() => void handleCloneTemplate('beast')}
+              >
+                + Beast Slayer
+              </button>
+              <button
+                className="btn-chip"
+                type="button"
+                onClick={() => void handleCloneTemplate('hybrid')}
+              >
+                + Hybrid
+              </button>
+              <button
+                className="btn-chip"
+                type="button"
+                onClick={() => void handleCloneTemplate('hunter')}
+              >
+                + Hunter
+              </button>
+            </div>
+
+            {routines.map((r) => (
+              <div key={r.id} className="list-card">
+                <div className="card-top-row">
+                  <div>
+                    <h2 className="card-title-sm">{r.name}</h2>
+                    <p className="pr-meta">
+                      {r.days.length} días · {r.active ? 'Activa' : 'Disponible'}
+                    </p>
+                  </div>
+                  {!r.active && (
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      onClick={() => void handleActivateRoutine(r.id)}
+                    >
+                      Activar
+                    </button>
+                  )}
+                </div>
+                {r.scheduleNote && <p className="pr-meta">{r.scheduleNote}</p>}
+                {r.days.map((d) => (
+                  <div
+                    key={d.id}
+                    className={`routine-item ${
+                      r.active && d.id === selectedDayId ? 'active-day' : ''
+                    }`}
+                  >
+                    <div>
+                      <div className="pr-name">{d.name}</div>
+                      <div className="pr-meta">
+                        {d.exercises.length} ejercicios
+                        {d.targetDurationMinutes
+                          ? ` · ${d.targetDurationMinutes.min}${
+                              d.targetDurationMinutes.max !== d.targetDurationMinutes.min
+                                ? `–${d.targetDurationMinutes.max}`
+                                : ''
+                            } min`
+                          : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => void handleActivateRoutine(r.id, d.id)}
+                    >
+                      Abrir
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ))}
+
+            <div className="list-card">
+              <div className="card-top-row">
+                <div>
+                  <h2 className="card-title-sm">Catálogo compartido ({filteredCatalog.length})</h2>
+                  <p className="pr-meta">
+                    Sin duplicados · Beast Slayer, Hybrid, Hunter, Raider 2025 e Isa_workout
+                  </p>
+                </div>
+              </div>
+              <div className="form-grid">
+                <input
+                  className="field-input"
+                  placeholder="Buscar ejercicio..."
+                  value={catalogSearch}
+                  onChange={(e) => setCatalogSearch(e.target.value)}
+                />
+                <select
+                  className="field-select"
+                  value={catalogMuscle}
+                  onChange={(e) => setCatalogMuscle(e.target.value)}
+                >
+                  <option value="all">Todos los músculos</option>
+                  {Object.entries(MUSCLE_LABELS).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="catalog-list">
+                {filteredCatalog.map((ex) => (
+                  <div key={ex.id} className="routine-item">
+                    <div>
+                      <div className="pr-name">{ex.name}</div>
+                      <div className="pr-meta">
+                        {MUSCLE_LABELS[ex.muscleGroup]} · +{ex.defaultIncrementLb} lb / +
+                        {ex.defaultIncrementKg} kg
+                        {ex.isWeightedCalisthenics ? ' · BW + Lastre' : ''}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {tab === 'prs' && (
+          <section className="view-panel" aria-label="PRs">
+            <div className="day-header">
+              <div>
+                <h1 className="day-title">Scoreboard de PRs</h1>
+                <p className="day-sub">{activeProfile.name} · 1RM estimado y mejores marcas</p>
+              </div>
+            </div>
+            <div className="pr-card">
+              <div className="pr-list">
+                {prs.length === 0 ? (
+                  <p className="pr-meta">
+                    Aún no hay PRs registrados en este perfil. Guarda tu primera sesión en Entrenar.
+                  </p>
+                ) : (
+                  prs.map((item) => (
+                    <div key={`${item.exerciseId}-${item.reps}`} className="pr-row">
+                      <div>
+                        <div className="pr-name">
+                          {exerciseById.get(item.exerciseId)?.name ?? item.exerciseId}
+                        </div>
+                        <div className="pr-meta">
+                          {item.reps}RM · 1RM est. {item.estimated1RM} {item.unit} ·{' '}
+                          {formatDate(item.date)}
+                        </div>
+                      </div>
+                      <div className="pr-val">
+                        {item.weight} {item.unit}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {tab === 'historial' && (
+          <section className="view-panel" aria-label="Historial">
+            <div className="day-header">
+              <div>
+                <h1 className="day-title">Historial y progreso</h1>
+                <p className="day-sub">
+                  {activeProfile.name} · {sessions.length} sesiones guardadas
+                </p>
+              </div>
+            </div>
+            <div className="list-card">
+              {sessions.length === 0 ? (
+                <p className="pr-meta">Todavía no hay sesiones guardadas para este perfil.</p>
+              ) : (
+                sessions.map((s) => (
+                  <div key={s.id} className="routine-item">
+                    <div>
+                      <div className="pr-name">
+                        {formatDate(s.startedAt)}
+                        {s.isDeload ? ' · Descarga -10%' : ''}
+                      </div>
+                      <div className="pr-meta">
+                        {s.sets.length} series · {s.unit}
+                        {s.elapsedSeconds ? ` · Duración ${formatTime(s.elapsedSeconds)}` : ''}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="del-btn"
+                      onClick={() =>
+                        void (async () => {
+                          await repo.deleteSession(s.id);
+                          await refreshData();
+                        })()
+                      }
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </section>
+        )}
+      </main>
+
+      <nav className="tab-bar-wrap" aria-label="Navegación principal">
+        <div className="tab-bar">
+          {(
+            [
+              ['entrenar', 'Entrenar'],
+              ['rutinas', 'Rutinas'],
+              ['prs', 'PRs'],
+              ['historial', 'Historial'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className={`tab-btn ${tab === id ? 'active' : ''}`}
+              onClick={() => setTab(id)}
+            >
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      {modalMode !== 'none' && (
+        <div className="modal-backdrop" onClick={() => setModalMode('none')}>
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <div className="card-top-row">
+              <h3 className="card-title-sm">
+                {modalMode === 'backup'
+                  ? 'Respaldo JSON'
+                  : modalMode === 'settings'
+                    ? 'Perfiles y ajustes'
+                    : modalMode === 'audit'
+                      ? 'Auditoría y Guía Beast Slayer'
+                      : modalMode === 'generate'
+                        ? 'Generar Nueva Rutina'
+                        : 'Nueva rutina'}
+              </h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setModalMode('none')}
+              >
+                ×
+              </button>
+            </div>
+
+            {modalMode === 'generate' && (
+              <>
+                {!genPreview ? (
+                  <>
+                    <div className="field-group">
+                      <label className="field-label">1. ¿Cuántos días por semana?</label>
+                      <div className="wizard-chips">
+                        {[2, 3, 4, 5, 6].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            className={`wizard-chip ${genDays === d ? 'selected' : ''}`}
+                            onClick={() => setGenDays(d)}
+                          >
+                            {d} días
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label">2. ¿Tiempo disponible por sesión?</label>
+                      <div className="wizard-chips">
+                        {(
+                          Object.entries(DURATION_PRESETS) as [
+                            RoutineDurationOption,
+                            (typeof DURATION_PRESETS)[RoutineDurationOption],
+                          ][]
+                        ).map(([key, spec]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className={`wizard-chip ${genDuration === key ? 'selected' : ''}`}
+                            onClick={() => setGenDuration(key)}
+                          >
+                            {spec.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label">3. ¿Qué equipo tienes disponible?</label>
+                      <div className="wizard-chips" style={{ marginBottom: 6 }}>
+                        {Object.entries(EQUIPMENT_PRESETS).map(([key, preset]) => (
+                          <button
+                            key={key}
+                            type="button"
+                            className="btn-chip"
+                            style={{ padding: '4px 9px', fontSize: 10 }}
+                            onClick={() => setGenEquipment([...preset.items])}
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="wizard-chips">
+                        {(
+                          [
+                            ['barbell', 'Barra'],
+                            ['dumbbell', 'Mancuernas'],
+                            ['cable', 'Poleas / Cable'],
+                            ['machine', 'Máquinas'],
+                            ['smith', 'Smith'],
+                            ['ez_bar', 'Barra Z'],
+                            ['bodyweight', 'Peso corporal'],
+                            ['rings', 'Anillas'],
+                            ['plate', 'Discos'],
+                          ] as [Equipment, string][]
+                        ).map(([eq, lbl]) => {
+                          const active = genEquipment.includes(eq);
+                          return (
+                            <button
+                              key={eq}
+                              type="button"
+                              className={`wizard-chip ${active ? 'selected' : ''}`}
+                              onClick={() => {
+                                setGenEquipment((prev) => {
+                                  if (prev.includes(eq)) {
+                                    const next = prev.filter((x) => x !== eq);
+                                    return next.length > 0 ? next : ['bodyweight'];
+                                  }
+                                  return [...prev, eq];
+                                });
+                              }}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label">
+                        4. Enfoque muscular (elige uno o varios)
+                      </label>
+                      <div className="wizard-chips">
+                        {(Object.entries(FOCUS_LABELS) as [MuscleFocusOption, string][]).map(
+                          ([key, label]) => {
+                            const active = genFocuses.includes(key);
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                className={`wizard-chip ${
+                                  active
+                                    ? key === 'fat_loss'
+                                      ? 'selected-violet'
+                                      : 'selected'
+                                    : ''
+                                }`}
+                                onClick={() =>
+                                  setGenFocuses((prev) =>
+                                    prev.includes(key)
+                                      ? prev.filter((f) => f !== key)
+                                      : [...prev, key],
+                                  )
+                                }
+                              >
+                                {label}
+                              </button>
+                            );
+                          },
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <label className="field-label">Nombre opcional</label>
+                      <input
+                        className="field-input"
+                        placeholder="Automático según tus respuestas"
+                        value={genCustomName}
+                        onChange={(e) => setGenCustomName(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="modal-actions">
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        onClick={() => {
+                          const generated = generateRoutineVariation(
+                            activeProfile.id,
+                            {
+                              daysPerWeek: genDays,
+                              duration: genDuration,
+                              availableEquipment: genEquipment,
+                              focuses: genFocuses,
+                              customName: genCustomName || undefined,
+                              variationSeed: genSeed,
+                              baseRoutine: activeRoutine,
+                            },
+                            exercises,
+                          );
+                          setGenPreview(generated);
+                        }}
+                      >
+                        Generar variación →
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="rec-box">
+                      <span className="rec-kicker">Vista previa · {activeProfile.name}</span>
+                      <p className="rec-text">{genPreview.name}</p>
+                      {genPreview.description && (
+                        <p className="rec-note">{genPreview.description}</p>
+                      )}
+                    </div>
+
+                    {genPreview.days.map((d) => (
+                      <div key={d.id} className="preview-day-box">
+                        <div className="card-top-row">
+                          <span className="pr-name" style={{ fontWeight: 700 }}>
+                            {d.name}
+                          </span>
+                          <span className="pr-meta">
+                            {d.exercises.length} ej. ·{' '}
+                            {d.targetDurationMinutes
+                              ? `${d.targetDurationMinutes.min}–${d.targetDurationMinutes.max}m`
+                              : ''}
+                          </span>
+                        </div>
+                        {d.exercises.map((ex) => (
+                          <div key={ex.id} className="pr-meta">
+                            • {ex.customLabel ?? ex.exerciseId}{' '}
+                            <span style={{ color: '#28cd4f' }}>
+                              ({strategyBadge(ex.progression.type)})
+                            </span>
+                          </div>
+                        ))}
+                        {d.cardioNote && (
+                          <div className="pr-meta" style={{ color: '#28cd4f' }}>
+                            ⚡ {d.cardioNote}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+
+                    <div className="modal-actions">
+                      <button
+                        type="button"
+                        className="btn-chip"
+                        onClick={() => setGenPreview(null)}
+                      >
+                        ← Ajustar
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-chip"
+                        onClick={() => {
+                          const nextSeed = genSeed + 1;
+                          setGenSeed(nextSeed);
+                          setGenPreview(
+                            generateRoutineVariation(
+                              activeProfile.id,
+                              {
+                                daysPerWeek: genDays,
+                                duration: genDuration,
+                                availableEquipment: genEquipment,
+                                focuses: genFocuses,
+                                customName: genCustomName || undefined,
+                                variationSeed: nextSeed,
+                                baseRoutine: activeRoutine,
+                              },
+                              exercises,
+                            ),
+                          );
+                        }}
+                      >
+                        ↻ Otra variación
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        onClick={() =>
+                          void (async () => {
+                            await repo.createRoutine(activeProfile.id, {
+                              name: genPreview.name,
+                              description: genPreview.description,
+                              scheduleNote: genPreview.scheduleNote,
+                              active: true,
+                              days: genPreview.days,
+                            });
+                            await refreshData();
+                            setModalMode('none');
+                            setTab('entrenar');
+                            notify(`Rutina "${genPreview.name}" guardada y activada.`);
+                          })()
+                        }
+                      >
+                        Guardar y activar
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
+            {modalMode === 'audit' && (
+              <>
+                <div className="inline-row">
+                  <button
+                    type="button"
+                    className={`btn-chip ${guideTab === 'audit' ? 'active-opt' : ''}`}
+                    onClick={() => setGuideTab('audit')}
+                  >
+                    Auditoría 7 pts ({auditCheckedCount}/7)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-chip ${guideTab === 'guide' ? 'active-opt' : ''}`}
+                    onClick={() => setGuideTab('guide')}
+                  >
+                    Guía FAQ & Mochila
+                  </button>
+                </div>
+
+                {guideTab === 'audit' ? (
+                  <>
+                    <p className="pr-meta">
+                      Q3: Antes de añadir volumen por estancamiento, audita con honestidad estos 7
+                      factores:
+                    </p>
+                    {VOLUME_SELF_AUDIT_ITEMS.map((item) => {
+                      const checked = Boolean(auditChecks[item.id]);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className={`audit-item ${checked ? 'checked' : ''}`}
+                          onClick={() =>
+                            setAuditChecks((prev) => ({ ...prev, [item.id]: !prev[item.id] }))
+                          }
+                        >
+                          <span className="audit-check">{checked ? '✓' : ''}</span>
+                          <div>
+                            <div className="pr-name">{item.question}</div>
+                            <div className="pr-meta">{item.detail}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                    <div className="rec-box">
+                      <span className="rec-kicker">Veredicto de volumen</span>
+                      <p className="rec-text">
+                        {auditCheckedCount === VOLUME_SELF_AUDIT_ITEMS.length
+                          ? 'Auditoría 7/7 superada: añade SOLO +1 serie al ejercicio estancado (nunca +2 ni +4).'
+                          : `Faltan ${VOLUME_SELF_AUDIT_ITEMS.length - auditCheckedCount} punto(s) por cubrir antes de subir volumen.`}
+                      </p>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="guide-block">
+                      <h4>Cronómetro 60–90 min (Tip 1)</h4>
+                      <p>{BEAST_SLAYER_GUIDE_TIPS.stopwatch}</p>
+                    </div>
+                    <div className="guide-block">
+                      <h4>Rotación de ejercicios (Q2)</h4>
+                      <p>{BEAST_SLAYER_GUIDE_TIPS.movementSwap}</p>
+                    </div>
+                    <div className="guide-block">
+                      <h4>Descarga puntual -10% (Q6)</h4>
+                      <p>{BEAST_SLAYER_GUIDE_TIPS.deloadRule}</p>
+                    </div>
+                    <div className="guide-block">
+                      <h4>Técnica con sentido común (Q5)</h4>
+                      <p>{BEAST_SLAYER_GUIDE_TIPS.formRule}</p>
+                    </div>
+                    <div className="guide-block">
+                      <h4>Economía de superseries (Tip 3)</h4>
+                      <p>{BEAST_SLAYER_GUIDE_TIPS.supersetEconomy}</p>
+                    </div>
+                    <div className="guide-block">
+                      <h4>Esenciales de mochila (Tip 2)</h4>
+                      <p>{GYM_BAG_ESSENTIALS.join(' · ')}</p>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
+            {modalMode === 'backup' && (
+              <>
+                <div className="inline-row">
+                  <button
+                    type="button"
+                    className={`btn-chip ${backupScope === 'all' ? 'active-opt' : ''}`}
+                    onClick={() => void openBackup('all')}
+                  >
+                    Todos los perfiles
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-chip ${backupScope === 'profile' ? 'active-opt' : ''}`}
+                    onClick={() => void openBackup('profile')}
+                  >
+                    Solo perfil activo
+                  </button>
+                </div>
+                <textarea
+                  className="modal-textarea"
+                  value={backupText}
+                  onChange={(e) => setBackupText(e.target.value)}
+                />
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn-chip"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(backupText);
+                      notify('Respaldo copiado.');
+                    }}
+                  >
+                    Copiar
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary-green"
+                    onClick={() => void handleImportJson()}
+                  >
+                    Importar JSON
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modalMode === 'settings' && (
+              <>
+                <div className="field-group">
+                  <label className="field-label">Nombre</label>
+                  <input
+                    className="field-input"
+                    value={editProfileName}
+                    onChange={(e) => setEditProfileName(e.target.value)}
+                  />
+                </div>
+                <div className="form-grid">
+                  <div className="field-group">
+                    <label className="field-label">Unidad</label>
+                    <select
+                      className="field-select"
+                      value={editProfileUnit}
+                      onChange={(e) => setEditProfileUnit(e.target.value as WeightUnit)}
+                    >
+                      <option value="lb">Libras (lb)</option>
+                      <option value="kg">Kilogramos (kg)</option>
+                    </select>
+                  </div>
+                  <div className="field-group">
+                    <label className="field-label">Tolerancia RPE</label>
+                    <select
+                      className="field-select"
+                      value={editProfileTol}
+                      onChange={(e) => setEditProfileTol(parseFloat(e.target.value))}
+                    >
+                      <option value={0}>±0.0</option>
+                      <option value={0.5}>±0.5</option>
+                      <option value={1}>±1.0</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="field-group">
+                  <label className="field-label">
+                    Peso corporal ({editProfileUnit}) — para calistenia lastrada (Q4)
+                  </label>
+                  <input
+                    className="field-input"
+                    type="number"
+                    step="0.5"
+                    placeholder={editProfileUnit === 'lb' ? 'Ej. 175' : 'Ej. 80'}
+                    value={editProfileBw}
+                    onChange={(e) => setEditProfileBw(e.target.value)}
+                  />
+                </div>
+                <div className="guide-block">
+                  <h4>PWA & Modo Offline</h4>
+                  <p>
+                    Estado: <strong>{isOnline ? 'En línea' : 'Sin conexión (offline)'}</strong> ·{' '}
+                    {isStandalone
+                      ? 'Instalada en modo app (standalone)'
+                      : 'Almacenamiento local IndexedDB activo'}
+                  </p>
+                  {installPrompt && !isStandalone && (
+                    <button
+                      type="button"
+                      className="btn-primary-green"
+                      style={{ marginTop: 6 }}
+                      onClick={() =>
+                        void (async () => {
+                          await installPrompt.prompt();
+                          await installPrompt.userChoice;
+                          setInstallPrompt(null);
+                        })()
+                      }
+                    >
+                      Instalar app en este dispositivo
+                    </button>
+                  )}
+                  {!installPrompt && !isStandalone && isIosSafari() && (
+                    <p>
+                      En iPhone/iPad: pulsa <strong>Compartir</strong> en Safari y elige{' '}
+                      <strong>Añadir a pantalla de inicio</strong>.
+                    </p>
+                  )}
+                  {updateHandler && (
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      style={{ marginTop: 6 }}
+                      onClick={() => updateHandler()}
+                    >
+                      Actualizar a nueva versión
+                    </button>
+                  )}
+                </div>
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn-primary-green"
+                    onClick={() => void handleSaveProfileSettings()}
+                  >
+                    Guardar cambios
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modalMode === 'new-routine' && (
+              <>
+                <div className="field-group">
+                  <label className="field-label">Nombre de la rutina</label>
+                  <input
+                    className="field-input"
+                    value={newRoutineName}
+                    onChange={(e) => setNewRoutineName(e.target.value)}
+                    placeholder="Ej. Full Body / Torso-Pierna"
+                  />
+                </div>
+                <div className="field-group">
+                  <label className="field-label">Primer día</label>
+                  <input
+                    className="field-input"
+                    value={newRoutineDay}
+                    onChange={(e) => setNewRoutineDay(e.target.value)}
+                  />
+                </div>
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn-primary-green"
+                    onClick={() => void handleCreateRoutine()}
+                  >
+                    Crear rutina
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
