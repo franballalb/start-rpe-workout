@@ -577,6 +577,9 @@ struct HealthHubView: View {
                 }
                 .darkCard()
 
+                // Comidas extra fuera de dieta y calculadora de ajuste
+                ExtraFoodRebalanceCard(store: store, plan: plan)
+
                 // Meals checklist
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Comidas de hoy")

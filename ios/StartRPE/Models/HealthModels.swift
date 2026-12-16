@@ -60,6 +60,16 @@ struct WatchWorkoutRecord: Identifiable, Codable, Hashable {
     }
 }
 
+struct ExtraFoodEntry: Identifiable, Codable, Hashable {
+    let id: String
+    var name: String
+    var calories: Int
+    var proteinGrams: Int
+    var carbsGrams: Int
+    var fatGrams: Int
+    var loggedAt: Date
+}
+
 struct DailyHealthRecord: Identifiable, Codable, Hashable {
     let id: String
     let profileId: String
@@ -80,8 +90,13 @@ struct DailyHealthRecord: Identifiable, Codable, Hashable {
     var completedSupplements: [String] = []
     var waterLiters: Double = 0
     var isFreeDay: Bool = false
+    var extraFoods: [ExtraFoodEntry]? = nil
     var sourceName: String = "Apple Salud"
     var updatedAt: Date
+
+    var loggedExtraFoods: [ExtraFoodEntry] {
+        extraFoods ?? []
+    }
 }
 
 enum DietGoalType: String, Codable, CaseIterable, Identifiable {

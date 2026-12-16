@@ -364,6 +364,19 @@ enum HealthCoachEngine {
                     )
                 )
             }
+            if let entry = todayEntry, !entry.loggedExtraFoods.isEmpty {
+                let reb = DietRebalanceEngine.evaluate(plan: diet, entry: entry, latestInBody: inBodyScans.sorted { $0.measuredAt > $1.measuredAt }.first)
+                recs.append(
+                    CoachRecommendation(
+                        id: "extra-food-rebalance",
+                        severity: reb.status == .overBudget ? .warning : .info,
+                        title: "Ajuste por comida extra (+\(reb.extraKcal) kcal)",
+                        detail: reb.softRecoveryTip ?? "\(reb.fatGuidance) \(reb.carbGuidance)",
+                        quickAction: .openDiet,
+                        quickActionLabel: "Ver ajuste"
+                    )
+                )
+            }
             if let lab = diet.labStudiesNote, !lab.isEmpty {
                 recs.append(
                     CoachRecommendation(

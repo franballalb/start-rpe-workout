@@ -259,6 +259,53 @@ final class AppStore {
         saveToDisk()
     }
 
+    func swapRoutineExercise(
+        routineId: String,
+        dayId: String,
+        routineExerciseId: String,
+        newExercise: Exercise
+    ) {
+        guard let rIdx = db.routines.firstIndex(where: { $0.id == routineId }),
+              let dIdx = db.routines[rIdx].days.firstIndex(where: { $0.id == dayId }),
+              let eIdx = db.routines[rIdx].days[dIdx].exercises.firstIndex(where: { $0.id == routineExerciseId }) else {
+            return
+        }
+        let changed = db.routines[rIdx].days[dIdx].exercises[eIdx].exerciseId != newExercise.id
+        db.routines[rIdx].days[dIdx].exercises[eIdx].exerciseId = newExercise.id
+        db.routines[rIdx].days[dIdx].exercises[eIdx].customLabel = newExercise.name
+        if changed {
+            db.routines[rIdx].days[dIdx].exercises[eIdx].initialWeightLb = nil
+            db.routines[rIdx].days[dIdx].exercises[eIdx].initialWeightKg = nil
+            db.routines[rIdx].days[dIdx].exercises[eIdx].videoUrl = nil
+        }
+        db.routines[rIdx].updatedAt = Date()
+        saveToDisk()
+        notify("Ejercicio cambiado a \"\(newExercise.name)\".")
+    }
+
+    @discardableResult
+    func addCustomExercise(name: String, muscleGroup: MuscleGroup, equipment: Equipment) -> Exercise {
+        let slug = name
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .lowercased()
+            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let ex = Exercise(
+            id: "ex-custom-\(slug.prefix(20))-\(UUID().uuidString.prefix(4))",
+            name: name,
+            muscleGroup: muscleGroup,
+            equipment: equipment,
+            defaultIncrementKg: 2.5,
+            defaultIncrementLb: 5.0,
+            isWeightedCalisthenics: equipment == .bodyweight,
+            isCustom: true,
+            notes: nil
+        )
+        db.exercises.append(ex)
+        saveToDisk()
+        return ex
+    }
+
     // MARK: - Progression & Session Logging
 
     func recommendation(for routineExercise: RoutineExercise) -> ProgressionRecommendation {
@@ -557,6 +604,34 @@ final class AppStore {
     func toggleFreeDay() {
         let idx = ensureTodayRecordIndex()
         db.dailyHealth[idx].isFreeDay.toggle()
+        db.dailyHealth[idx].updatedAt = Date()
+        saveToDisk()
+    }
+
+    var todayDietRebalance: DietRebalanceReport? {
+        guard let plan = activeDietPlan else { return nil }
+        return DietRebalanceEngine.evaluate(
+            plan: plan,
+            entry: todayHealthRecord,
+            latestInBody: latestInBodyScan
+        )
+    }
+
+    func addExtraFood(_ entry: ExtraFoodEntry) {
+        let idx = ensureTodayRecordIndex()
+        var list = db.dailyHealth[idx].extraFoods ?? []
+        list.insert(entry, at: 0)
+        db.dailyHealth[idx].extraFoods = list
+        db.dailyHealth[idx].updatedAt = Date()
+        saveToDisk()
+        notify("Comida extra añadida (+\(entry.calories) kcal). Ajuste calculado en Dieta.")
+    }
+
+    func deleteExtraFood(_ foodId: String) {
+        let idx = ensureTodayRecordIndex()
+        var list = db.dailyHealth[idx].extraFoods ?? []
+        list.removeAll { $0.id == foodId }
+        db.dailyHealth[idx].extraFoods = list.isEmpty ? nil : list
         db.dailyHealth[idx].updatedAt = Date()
         saveToDisk()
     }

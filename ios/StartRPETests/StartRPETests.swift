@@ -393,4 +393,73 @@ final class StartRPETests: XCTestCase {
         XCTAssertEqual(store.activeRoutine?.name, "BL + U + L")
         XCTAssertEqual(store.profileCardioSessions.count, 0)
     }
+
+    @MainActor
+    func testExerciseSwapFromCatalogAndExtraFoodRebalance() {
+        let store = AppStore(inMemory: true)
+
+        // 1. Intercambiar primer ejercicio de Day 1 - Bull Stomp por otro del catálogo
+        let routine = store.activeRoutine!
+        let day = store.activeDay!
+        let firstRe = day.exercises[0]
+        XCTAssertEqual(firstRe.exerciseId, "ex-atg-leg-press")
+        XCTAssertEqual(firstRe.initialWeightLb, 430)
+
+        let replacement = store.db.exercises.first { $0.id == "ex-squat" }!
+        store.swapRoutineExercise(
+            routineId: routine.id,
+            dayId: day.id,
+            routineExerciseId: firstRe.id,
+            newExercise: replacement
+        )
+        let updatedRe = store.activeDay!.exercises[0]
+        XCTAssertEqual(updatedRe.exerciseId, "ex-squat")
+        XCTAssertEqual(updatedRe.customLabel, replacement.name)
+        XCTAssertNil(updatedRe.initialWeightLb) // Limpia peso obsoleto del ejercicio anterior
+        XCTAssertEqual(updatedRe.progression.kind, firstRe.progression.kind) // Conserva progresión
+
+        // Crear ejercicio personalizado y cambiarlo
+        let custom = store.addCustomExercise(name: "Prensa Pendular", muscleGroup: .quads, equipment: .machine)
+        XCTAssertTrue(custom.isCustom)
+        store.swapRoutineExercise(routineId: routine.id, dayId: day.id, routineExerciseId: firstRe.id, newExercise: custom)
+        XCTAssertEqual(store.activeDay!.exercises[0].customLabel, "Prensa Pendular")
+
+        // 2. Comida extra fuera de dieta y cálculo de ajuste calórico/proteico/carbs/grasas
+        let tacos = ExtraFoodEntry(
+            id: "extra-tacos",
+            name: "Tacos al pastor (3 pzs)",
+            calories: 420,
+            proteinGrams: 24,
+            carbsGrams: 38,
+            fatGrams: 18,
+            loggedAt: Date()
+        )
+        store.addExtraFood(tacos)
+        let reb = store.todayDietRebalance!
+        XCTAssertEqual(reb.status, .adjustMeals)
+        XCTAssertEqual(reb.extraKcal, 420)
+        XCTAssertEqual(reb.extraProtein, 24)
+        XCTAssertEqual(reb.extraFat, 18)
+        XCTAssertGreaterThan(reb.fatEqToTrim, 0)
+        XCTAssertGreaterThan(reb.carbEqToTrim, 0)
+        XCTAssertGreaterThan(reb.proteinEqCredit, 0)
+        XCTAssertFalse(reb.mealAdjustments.isEmpty)
+        XCTAssertTrue(store.bevelReport.recommendations.contains { $0.id == "extra-food-rebalance" })
+
+        // Exceder presupuesto diario activa sugerencia suave de Zona 2 sin recortar proteína
+        let heavyCheat = ExtraFoodEntry(
+            id: "extra-heavy",
+            name: "Comida abundante",
+            calories: 1900,
+            proteinGrams: 40,
+            carbsGrams: 180,
+            fatGrams: 105,
+            loggedAt: Date()
+        )
+        store.addExtraFood(heavyCheat)
+        let overReb = store.todayDietRebalance!
+        XCTAssertEqual(overReb.status, .overBudget)
+        XCTAssertNotNil(overReb.suggestedZone2Minutes)
+        XCTAssertNotNil(overReb.softRecoveryTip)
+    }
 }

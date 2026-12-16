@@ -1,11 +1,20 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct RoutineSwapTarget: Identifiable {
+    let routineId: String
+    let dayId: String
+    let routineExercise: RoutineExercise
+    var id: String { "\(routineId)-\(dayId)-\(routineExercise.id)" }
+}
+
 struct RoutinesView: View {
     @Bindable var store: AppStore
     @State private var showGenerator = false
     @State private var showAddCardio = false
     @State private var showBackupImporter = false
+    @State private var expandedRoutineId: String?
+    @State private var swapTarget: RoutineSwapTarget?
 
     var body: some View {
         NavigationStack {
@@ -52,7 +61,8 @@ struct RoutinesView: View {
 
                         ForEach(store.profileRoutines) { routine in
                             let totalExercises = routine.days.reduce(0) { $0 + $1.exercises.count }
-                            VStack(alignment: .leading, spacing: 6) {
+                            let isExpanded = expandedRoutineId == routine.id
+                            VStack(alignment: .leading, spacing: 8) {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
@@ -75,18 +85,75 @@ struct RoutinesView: View {
                                             .lineLimit(2)
                                     }
                                     Spacer()
-                                    if !routine.active {
-                                        Button("Activar") {
-                                            store.setActiveRoutine(routine.id)
-                                            store.trainMode = .strength
-                                            store.selectedTab = .train
+                                    HStack(spacing: 6) {
+                                        Button(isExpanded ? "Ocultar" : "Ejercicios") {
+                                            expandedRoutineId = isExpanded ? nil : routine.id
                                         }
-                                        .font(.caption2.weight(.bold))
-                                        .foregroundStyle(AppTheme.accentGreen)
-                                        .padding(.horizontal, 10)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(AppTheme.inkRow)
+                                        .padding(.horizontal, 9)
                                         .padding(.vertical, 6)
-                                        .background(AppTheme.bgHist)
+                                        .background(AppTheme.bgSurface)
                                         .clipShape(Capsule())
+
+                                        if !routine.active {
+                                            Button("Activar") {
+                                                store.setActiveRoutine(routine.id)
+                                                store.trainMode = .strength
+                                                store.selectedTab = .train
+                                            }
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(AppTheme.accentGreen)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(AppTheme.bgHist)
+                                            .clipShape(Capsule())
+                                        }
+                                    }
+                                }
+
+                                if isExpanded {
+                                    Divider().overlay(AppTheme.rule)
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        ForEach(routine.days) { day in
+                                            VStack(alignment: .leading, spacing: 5) {
+                                                Text(day.name.uppercased())
+                                                    .font(.system(size: 10, weight: .bold))
+                                                    .foregroundStyle(AppTheme.accentGreen)
+                                                ForEach(day.exercises) { re in
+                                                    HStack {
+                                                        VStack(alignment: .leading, spacing: 1) {
+                                                            Text(re.customLabel ?? store.exercise(byId: re.exerciseId)?.name ?? re.exerciseId)
+                                                                .font(.caption.weight(.medium))
+                                                                .foregroundStyle(AppTheme.inkPrimary)
+                                                            Text("\(re.progression.minSets)×\(re.progression.minReps)–\(re.progression.maxReps) · \(re.progression.kind.badge)")
+                                                                .font(.system(size: 10))
+                                                                .foregroundStyle(AppTheme.inkSecondary)
+                                                        }
+                                                        Spacer()
+                                                        Button {
+                                                            swapTarget = RoutineSwapTarget(
+                                                                routineId: routine.id,
+                                                                dayId: day.id,
+                                                                routineExercise: re
+                                                            )
+                                                        } label: {
+                                                            HStack(spacing: 3) {
+                                                                Image(systemName: "arrow.left.arrow.right")
+                                                                Text("Cambiar")
+                                                            }
+                                                            .font(.system(size: 10, weight: .semibold))
+                                                            .foregroundStyle(AppTheme.accentVioletLight)
+                                                            .padding(.horizontal, 8)
+                                                            .padding(.vertical, 4)
+                                                            .background(AppTheme.bgSurface)
+                                                            .clipShape(Capsule())
+                                                        }
+                                                    }
+                                                    .padding(.vertical, 3)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -201,6 +268,14 @@ struct RoutinesView: View {
                 AddCardioRoutineSheet(profileId: store.activeProfile.id) { created in
                     store.saveCardioRoutine(created)
                 }
+            }
+            .sheet(item: $swapTarget) { target in
+                ExerciseSwapSheet(
+                    store: store,
+                    routineId: target.routineId,
+                    dayId: target.dayId,
+                    routineExercise: target.routineExercise
+                ) {}
             }
             .fileImporter(
                 isPresented: $showBackupImporter,

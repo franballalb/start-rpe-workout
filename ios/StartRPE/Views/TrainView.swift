@@ -21,6 +21,7 @@ struct TrainView: View {
     @State private var restDefault: Int = 90
     @State private var restSeconds: Int = 90
     @State private var restRunning: Bool = false
+    @State private var swappingExercise: RoutineExercise?
 
     enum TimerMode: String, CaseIterable, Identifiable {
         case stopwatch = "Sesión"
@@ -87,6 +88,18 @@ struct TrainView: View {
                     } else {
                         restRunning = false
                         store.notify("Descanso terminado · ¡Siguiente serie!")
+                    }
+                }
+            }
+            .sheet(item: $swappingExercise) { targetRe in
+                if let routine = store.activeRoutine, let day = store.activeDay {
+                    ExerciseSwapSheet(
+                        store: store,
+                        routineId: routine.id,
+                        dayId: day.id,
+                        routineExercise: targetRe
+                    ) {
+                        seedDraftsForActiveDay()
                     }
                 }
             }
@@ -477,14 +490,32 @@ struct TrainView: View {
                 }
                 Spacer(minLength: 4)
 
-                if let urlStr = re.videoUrl, let url = URL(string: urlStr) {
-                    Link(destination: url) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "play.rectangle.fill")
-                            Text("Video")
+                HStack(spacing: 5) {
+                    if let urlStr = re.videoUrl, let url = URL(string: urlStr) {
+                        Link(destination: url) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "play.rectangle.fill")
+                                Text("Video")
+                            }
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(AppTheme.accentVioletLight)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(AppTheme.bgChip)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(AppTheme.rule, lineWidth: 1))
                         }
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(AppTheme.accentVioletLight)
+                    }
+
+                    Button {
+                        swappingExercise = re
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "arrow.left.arrow.right")
+                            Text("Cambiar")
+                        }
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.inkRow)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .background(AppTheme.bgChip)
