@@ -41,6 +41,26 @@ describe('Phase 6A: Apple Watch & HealthHub Import Engine', () => {
     const parsedFromUrl = parseHealthUrlPayload(b64url);
     assert.equal(parsedFromUrl.workouts.length, 1);
     assert.equal(parsedFromUrl.dailyHealth.length, 1);
+
+    // Diccionario plano directo de Apple Shortcuts (es-MX con comas de miles y campos vacíos)
+    const flatShortcut = JSON.stringify({
+      date: '2026-12-15',
+      sleepHours: '7,5',
+      restingHr: '54',
+      hrvMs: '68',
+      steps: '9,420',
+      activityType: 'Traditional Strength Training',
+      startedAt: '2026-12-15T18:00:00-06:00',
+      durationMinutes: '65',
+      activeCalories: '440',
+      avgHeartRate: '',
+    });
+    const parsedFlat = parseHealthUrlPayload(flatShortcut);
+    assert.equal(parsedFlat.dailyHealth[0]!.steps, 9420);
+    assert.equal(parsedFlat.dailyHealth[0]!.sleepDurationMinutes, 450);
+    assert.equal(parsedFlat.workouts.length, 1);
+    assert.equal(parsedFlat.workouts[0]!.activeCalories, 440);
+    assert.equal(parsedFlat.workouts[0]!.avgHeartRate, undefined);
   });
 
   it('parses Health Auto Export JSON format (workouts + metrics)', () => {

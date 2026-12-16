@@ -137,7 +137,18 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function toFiniteNumber(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
-    const cleaned = value.trim().replace(',', '.').replace(/[^\d.-]/g, '');
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    // Separa comas de miles ("9,420" o "1,250.5") de comas decimales ("7,5")
+    let normalized = trimmed.replace(/\s+/g, '');
+    if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(normalized)) {
+      normalized = normalized.replace(/,/g, '');
+    } else if (/^\d+,\d{1,2}$/.test(normalized)) {
+      normalized = normalized.replace(',', '.');
+    } else {
+      normalized = normalized.replace(/,/g, '');
+    }
+    const cleaned = normalized.replace(/[^\d.-]/g, '');
     if (!cleaned) return undefined;
     const n = Number(cleaned);
     if (Number.isFinite(n)) return n;
