@@ -46,6 +46,7 @@ import {
   parseDietText,
   type ParsedDietPlanDraft,
 } from './engine/dietParser.ts';
+import { evaluateHealthCoach, type CoachQuickAction } from './engine/healthCoach.ts';
 import { extractTextFromPdfFile } from './engine/pdfTextExtractor.ts';
 import {
   DURATION_PRESETS,
@@ -152,6 +153,47 @@ function strategyBadge(type: RoutineExercise['progression']['type']): string {
   }
 }
 
+function BevelRing({
+  pct,
+  color,
+  label,
+  sub,
+}: {
+  pct: number | null;
+  color: string;
+  label: string;
+  sub: string;
+}) {
+  const radius = 36;
+  const circumference = 2 * Math.PI * radius;
+  const clamped = pct === null ? 0 : Math.max(0, Math.min(100, pct));
+  const offset = circumference - (clamped / 100) * circumference;
+
+  return (
+    <div className="bevel-ring-col">
+      <div className="bevel-ring-wrap">
+        <svg className="bevel-ring-svg" viewBox="0 0 88 88" aria-hidden="true">
+          <circle className="bevel-ring-track" cx="44" cy="44" r={radius} />
+          <circle
+            className="bevel-ring-arc"
+            cx="44"
+            cy="44"
+            r={radius}
+            stroke={color}
+            strokeDasharray={circumference}
+            strokeDashoffset={offset}
+          />
+        </svg>
+        <div className="bevel-ring-center">
+          <span className="bevel-ring-val">{pct === null ? '—' : `${pct}%`}</span>
+        </div>
+      </div>
+      <span className="bevel-ring-lbl">{label}</span>
+      <span className="bevel-ring-sub">{sub}</span>
+    </div>
+  );
+}
+
 export function App() {
   const repoRef = useRef(createBrowserWorkoutRepository());
   const repo = repoRef.current;
@@ -211,8 +253,8 @@ export function App() {
   const [newRoutineName, setNewRoutineName] = useState('');
   const [newRoutineDay, setNewRoutineDay] = useState('Día 1');
 
-  // Phase 6A & 6B: HealthHub + Diet PDF state
-  const [healthHubSection, setHealthHubSection] = useState<'watch' | 'diet'>('watch');
+  // Phase 6A, 6B & 6C: HealthHub (Bevel Coach + Watch & Sleep + Diet PDF) state
+  const [healthHubSection, setHealthHubSection] = useState<'coach' | 'watch' | 'diet'>('coach');
   const [healthModalTab, setHealthModalTab] = useState<'shortcut' | 'file' | 'manual'>('shortcut');
   const [healthImportText, setHealthImportText] = useState('');
   const [healthManualKind, setHealthManualKind] = useState<'sleep' | 'workout'>('sleep');
@@ -806,6 +848,40 @@ export function App() {
     [activeDietPlan, todayHealthEntry],
   );
 
+  const coachReport = useMemo(() => {
+    if (!activeProfile) return null;
+    return evaluateHealthCoach({
+      profile: activeProfile,
+      dailyHealth,
+      watchWorkouts,
+      sessions,
+      activeDiet: activeDietPlan,
+      activeDay,
+    });
+  }, [activeProfile, dailyHealth, watchWorkouts, sessions, activeDietPlan, activeDay]);
+
+  const handleCoachAction = (action: CoachQuickAction) => {
+    switch (action) {
+      case 'activate_deload':
+        setSessionDeload(true);
+        setTab('entrenar');
+        notify('Modo Deload −10% activado para tu sesión de hoy.');
+        break;
+      case 'open_diet':
+        setTab('health');
+        setHealthHubSection('diet');
+        break;
+      case 'open_watch_import':
+        setTab('health');
+        openHealthImport('shortcut');
+        break;
+      case 'open_audit':
+        setGuideTab('audit');
+        setModalMode('audit');
+        break;
+    }
+  };
+
   const openNewDietModal = () => {
     setEditingDietId(null);
     setDietDraft(null);
@@ -1211,6 +1287,98 @@ export function App() {
                     Cambiar →
                   </button>
                 </div>
+
+                {coachReport && (
+                  <div className={`train-bevel-strip level-${coachReport.readinessLevel}`}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                      <div className="train-bevel-mini-ring">
+                        {(() => {
+                          const r = 17;
+                          const circ = 2 * Math.PI * r;
+                          const rec = coachReport.bevel.recoveryPct ?? 0;
+                          const off = circ - (Math.max(0, Math.min(100, rec)) / 100) * circ;
+                          const stroke =
+                            coachReport.readinessLevel === 'recover'
+                              ? '#ef4444'
+                              : coachReport.readinessLevel === 'moderate'
+                                ? '#7160d1'
+                                : '#28cd4f';
+                          return (
+                            <>
+                              <svg viewBox="0 0 42 42" aria-hidden="true">
+                                <circle
+                                  cx="21"
+                                  cy="21"
+                                  r={r}
+                                  fill="none"
+                                  stroke="var(--bg-surface)"
+                                  strokeWidth="4"
+                                />
+                                <circle
+                                  cx="21"
+                                  cy="21"
+                                  r={r}
+                                  fill="none"
+                                  stroke={stroke}
+                                  strokeWidth="4"
+                                  strokeLinecap="round"
+                                  strokeDasharray={circ}
+                                  strokeDashoffset={off}
+                                />
+                              </svg>
+                              <span
+                                style={{
+                                  position: 'absolute',
+                                  fontSize: 10,
+                                  fontWeight: 700,
+                                  color: 'var(--ink-primary)',
+                                }}
+                              >
+                                {coachReport.bevel.recoveryPct ?? '—'}
+                              </span>
+                            </>
+                          );
+                        })()}
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="pr-name" style={{ fontSize: 12 }}>
+                          {coachReport.readinessLabel}
+                        </div>
+                        <div className="pr-meta" style={{ fontSize: 11 }}>
+                          {coachReport.trainingGuidance.headline}
+                        </div>
+                      </div>
+                    </div>
+                    {coachReport.trainingGuidance.suggestDeloadToggle && !sessionDeload ? (
+                      <button
+                        type="button"
+                        className="btn-chip"
+                        style={{
+                          padding: '5px 9px',
+                          fontSize: 10,
+                          borderColor: 'rgba(239, 68, 68, 0.45)',
+                          color: '#f87171',
+                          whiteSpace: 'nowrap',
+                        }}
+                        onClick={() => handleCoachAction('activate_deload')}
+                      >
+                        Deload −10%
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-chip"
+                        style={{ padding: '5px 9px', fontSize: 10, whiteSpace: 'nowrap' }}
+                        onClick={() => {
+                          setHealthHubSection('coach');
+                          setTab('health');
+                        }}
+                      >
+                        Coach →
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="day-pills">
                   {activeRoutine.days.map((d) => (
@@ -1913,6 +2081,15 @@ export function App() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={healthHubSection === 'coach'}
+                className={`health-hub-switch-btn ${healthHubSection === 'coach' ? 'active' : ''}`}
+                onClick={() => setHealthHubSection('coach')}
+              >
+                Coach
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={healthHubSection === 'watch'}
                 className={`health-hub-switch-btn ${healthHubSection === 'watch' ? 'active' : ''}`}
                 onClick={() => setHealthHubSection('watch')}
@@ -1926,9 +2103,185 @@ export function App() {
                 className={`health-hub-switch-btn ${healthHubSection === 'diet' ? 'active' : ''}`}
                 onClick={() => setHealthHubSection('diet')}
               >
-                Dieta PDF {activeDietPlan ? `· ${dietAdherence.adherencePct}%` : ''}
+                Dieta {activeDietPlan ? `· ${dietAdherence.adherencePct}%` : ''}
               </button>
             </div>
+
+            {healthHubSection === 'coach' && coachReport && (
+              <>
+                <div className="bevel-rings-card">
+                  <div className="card-top-row" style={{ padding: '0 4px' }}>
+                    <div>
+                      <div className="pr-name" style={{ fontSize: 14 }}>
+                        {coachReport.readinessLabel}
+                      </div>
+                      <div className="pr-meta" style={{ fontSize: 11 }}>
+                        Readiness {coachReport.readinessScore ?? '—'}/100 · {activeProfile.name}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      style={{ padding: '4px 9px', fontSize: 10 }}
+                      onClick={() => openHealthImport('shortcut')}
+                    >
+                      ↻ Sincronizar
+                    </button>
+                  </div>
+
+                  <div className="bevel-rings-grid">
+                    <BevelRing
+                      pct={coachReport.bevel.recoveryPct}
+                      color={
+                        coachReport.readinessLevel === 'recover'
+                          ? '#ef4444'
+                          : coachReport.readinessLevel === 'moderate'
+                            ? '#7160d1'
+                            : '#28cd4f'
+                      }
+                      label="Recuperación"
+                      sub={coachReport.pillars.recovery.detail.split(' · ')[0] ?? 'HRV / FC'}
+                    />
+                    <BevelRing
+                      pct={coachReport.bevel.sleepPct}
+                      color="#8272d8"
+                      label="Sueño"
+                      sub={
+                        healthOverview.latestHealth?.sleepDurationMinutes !== undefined
+                          ? formatMinutesAsHoursMinutes(
+                              healthOverview.latestHealth.sleepDurationMinutes,
+                            )
+                          : 'Meta 7h 30m'
+                      }
+                    />
+                    <BevelRing
+                      pct={coachReport.bevel.strainPct}
+                      color={
+                        coachReport.bevel.strainPct > coachReport.bevel.targetStrainRange.max + 5
+                          ? '#f59e0b'
+                          : '#28cd4f'
+                      }
+                      label="Esfuerzo"
+                      sub={`Meta ${coachReport.bevel.targetStrainRange.min}–${coachReport.bevel.targetStrainRange.max}%`}
+                    />
+                  </div>
+
+                  <div className="guide-block" style={{ marginTop: 2 }}>
+                    <h4>Directiva de hoy</h4>
+                    <p>{coachReport.trainingGuidance.headline}</p>
+                    <p style={{ marginTop: 2 }}>{coachReport.trainingGuidance.summary}</p>
+                  </div>
+                </div>
+
+                <div className="bevel-energy-card">
+                  <div className="card-top-row">
+                    <div>
+                      <div className="pr-name" style={{ fontSize: 13 }}>
+                        Energy Bank
+                      </div>
+                      <div className="pr-meta">
+                        {coachReport.bevel.energyBankPct === null
+                          ? 'Registra sueño para estimar tu batería diaria'
+                          : coachReport.bevel.energyBankTrend === 'charged'
+                            ? 'Batería alta · gran reserva para entrenar fuerte'
+                            : coachReport.bevel.energyBankTrend === 'steady'
+                              ? 'Reserva estable · hidrátate y cumple tus comidas'
+                              : coachReport.bevel.energyBankTrend === 'draining'
+                                ? 'Desgaste notable · prioriza recuperación post-sesión'
+                                : 'Batería baja · prioriza sueño y comida de recuperación'}
+                      </div>
+                    </div>
+                    <span
+                      className="pr-name"
+                      style={{
+                        fontSize: 18,
+                        color:
+                          coachReport.bevel.energyBankTrend === 'depleted'
+                            ? '#f87171'
+                            : 'var(--accent-green)',
+                      }}
+                    >
+                      {coachReport.bevel.energyBankPct === null
+                        ? '—'
+                        : `${coachReport.bevel.energyBankPct}%`}
+                    </span>
+                  </div>
+                  <div className="bevel-battery-track">
+                    <div
+                      className={`bevel-battery-fill ${
+                        coachReport.bevel.energyBankTrend === 'depleted' ||
+                        coachReport.bevel.energyBankTrend === 'draining'
+                          ? 'low'
+                          : ''
+                      }`}
+                      style={{ width: `${coachReport.bevel.energyBankPct ?? 0}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="list-card">
+                  <div className="card-top-row" style={{ marginBottom: 4 }}>
+                    <h2 className="card-title-sm">Monitor de Salud (vs. base 14d)</h2>
+                    <span className="pr-meta">Signos vitales</span>
+                  </div>
+                  <div className="bevel-monitor-grid">
+                    {coachReport.bevel.healthMonitor.map((item) => (
+                      <div key={item.key} className="bevel-vital-tile">
+                        <div className="bevel-vital-top">
+                          <span className="health-metric-label">{item.label}</span>
+                          <span className={`bevel-vital-pill ${item.status}`}>
+                            {item.statusLabel}
+                          </span>
+                        </div>
+                        <span className="bevel-vital-val">{item.valueLabel}</span>
+                        <span className="health-metric-sub">{item.baselineLabel}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="list-card">
+                  <div className="card-top-row" style={{ marginBottom: 4 }}>
+                    <h2 className="card-title-sm">
+                      Recomendaciones del Coach ({coachReport.recommendations.length})
+                    </h2>
+                  </div>
+                  {coachReport.recommendations.map((rec) => (
+                    <div key={rec.id} className={`coach-rec-card sev-${rec.severity}`}>
+                      <div className="card-top-row">
+                        <span className="pr-name" style={{ fontSize: 13 }}>
+                          {rec.title}
+                        </span>
+                        <span className="coach-rec-badge">
+                          {rec.severity === 'action'
+                            ? 'Acción'
+                            : rec.severity === 'warning'
+                              ? 'Atención'
+                              : rec.severity === 'positive'
+                                ? 'Óptimo'
+                                : 'Tip'}
+                        </span>
+                      </div>
+                      <p className="pr-meta" style={{ color: 'var(--ink-row)', lineHeight: 1.45 }}>
+                        {rec.detail}
+                      </p>
+                      {rec.quickAction && rec.quickActionLabel && (
+                        <div style={{ marginTop: 4 }}>
+                          <button
+                            type="button"
+                            className="btn-chip"
+                            style={{ padding: '5px 10px', fontSize: 11 }}
+                            onClick={() => handleCoachAction(rec.quickAction!)}
+                          >
+                            {rec.quickActionLabel} →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
 
             {healthHubSection === 'watch' && (
               <>
@@ -1940,7 +2293,7 @@ export function App() {
                         {healthOverview.sleepHeadline}
                       </div>
                       <div className="pr-meta">
-                        Fase 6A + 6B activas · Próximo: Coach integrado (Fase 6C)
+                        Sincronizado con tu panel Coach estilo Bevel
                       </div>
                     </div>
                   </div>

@@ -1304,8 +1304,8 @@ body {
 
 .health-hub-switch {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
   background: var(--bg-card);
   border: 1px solid var(--rule);
   border-radius: 16px;
@@ -1473,5 +1473,267 @@ body {
   font-size: 11px;
   color: var(--ink-row);
 }
+
+/* ==================== PHASE 6C: BEVEL-STYLE HEALTHHUB COACH ==================== */
+
+.bevel-rings-card {
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-card);
+  padding: 16px 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bevel-rings-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+.bevel-ring-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.bevel-ring-wrap {
+  position: relative;
+  width: 88px;
+  height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bevel-ring-svg {
+  width: 88px;
+  height: 88px;
+  transform: rotate(-90deg);
+}
+
+.bevel-ring-track {
+  fill: none;
+  stroke: var(--bg-surface);
+  stroke-width: 7;
+}
+
+.bevel-ring-arc {
+  fill: none;
+  stroke-width: 7;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 450ms ease-out;
+}
+
+.bevel-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.bevel-ring-val {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.bevel-ring-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.bevel-ring-sub {
+  font-size: 10px;
+  color: var(--ink-secondary);
+}
+
+.bevel-energy-card {
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.bevel-battery-track {
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.bevel-battery-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent-violet), var(--accent-green));
+  transition: width 350ms ease-out;
+}
+
+.bevel-battery-fill.low {
+  background: linear-gradient(90deg, #ef4444, #f59e0b);
+}
+
+.bevel-monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.bevel-vital-tile {
+  background: var(--bg-chip-dark);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bevel-vital-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bevel-vital-pill {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+}
+
+.bevel-vital-pill.optimal {
+  background: var(--bg-hist);
+  color: var(--accent-green);
+  border: 1px solid var(--bg-forest);
+}
+
+.bevel-vital-pill.elevated,
+.bevel-vital-pill.low {
+  background: rgba(239, 68, 68, 0.14);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.bevel-vital-pill.normal {
+  background: rgba(113, 96, 209, 0.16);
+  color: var(--accent-violet-light);
+}
+
+.bevel-vital-val {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.coach-rec-card {
+  background: var(--bg-chip-dark);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.coach-rec-card.sev-action {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.coach-rec-card.sev-warning {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.05);
+}
+
+.coach-rec-card.sev-positive {
+  border-color: var(--bg-forest);
+  background: var(--bg-hist);
+}
+
+.coach-rec-badge {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+}
+
+.coach-rec-card.sev-action .coach-rec-badge {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.coach-rec-card.sev-warning .coach-rec-badge {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.coach-rec-card.sev-positive .coach-rec-badge {
+  background: var(--bg-forest);
+  color: var(--accent-green);
+}
+
+.train-bevel-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  padding: 10px 12px;
+}
+
+.train-bevel-strip.level-peak,
+.train-bevel-strip.level-ready {
+  border-color: var(--bg-forest);
+}
+
+.train-bevel-strip.level-recover {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.06);
+}
+
+.train-bevel-mini-ring {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.train-bevel-mini-ring svg {
+  width: 42px;
+  height: 42px;
+  transform: rotate(-90deg);
+}
+
 
 
