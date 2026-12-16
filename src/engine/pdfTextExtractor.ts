@@ -33,8 +33,9 @@ export async function extractTextFromPdfFile(file: File): Promise<{
     for (const rawItem of content.items) {
       if (!('str' in rawItem)) continue;
       const textChunk = rawItem.str;
-      const transform = Array.isArray(rawItem.transform) ? rawItem.transform : [];
-      const y = typeof transform[5] === 'number' ? transform[5] : lastY;
+      const transform: unknown[] = Array.isArray(rawItem.transform) ? rawItem.transform : [];
+      const yVal = transform[5];
+      const y: number | null = typeof yVal === 'number' ? yVal : lastY;
 
       if (lastY !== null && y !== null && Math.abs(y - lastY) > 3.5) {
         if (currentLine.trim()) {
