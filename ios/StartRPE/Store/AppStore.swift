@@ -91,6 +91,16 @@ final class AppStore {
                     decoded.schemaVersion = 3
                     migrated = true
                 }
+                if decoded.schemaVersion < 4 {
+                    if !decoded.inBodyScans.contains(where: { $0.profileId == SeedData.profile1Id && $0.dateKey == "2026-12-04" }) {
+                        decoded.inBodyScans.insert(
+                            SeedData.createDecember2026InBodyScan(profileId: SeedData.profile1Id),
+                            at: 0
+                        )
+                    }
+                    decoded.schemaVersion = 4
+                    migrated = true
+                }
                 self.db = decoded
                 if migrated {
                     saveToDisk()

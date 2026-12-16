@@ -323,7 +323,7 @@ struct CardioSession: Identifiable, Codable, Hashable {
 }
 
 struct AppDatabase: Codable {
-    var schemaVersion: Int = 3
+    var schemaVersion: Int = 4
     var activeProfileId: String
     var profiles: [UserProfile]
     var exercises: [Exercise]
@@ -352,7 +352,7 @@ struct AppDatabase: Codable {
     }
 
     init(
-        schemaVersion: Int = 3,
+        schemaVersion: Int = 4,
         activeProfileId: String,
         profiles: [UserProfile],
         exercises: [Exercise],

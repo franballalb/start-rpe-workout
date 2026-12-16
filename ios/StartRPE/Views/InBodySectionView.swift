@@ -735,7 +735,13 @@ struct InBodySectionView: View {
             }
             #if canImport(UIKit)
             let parsed = try await store.scanInBodyFromImageData(data)
-            draftBanner = "Datos extraídos con Apple Vision OCR. Verifica y toca Guardar."
+            draftBanner = String(
+                format: "Apple Vision OCR: %.1f kg · %.1f kg MME · %.1f%% grasa%@. Verifica y toca Guardar.",
+                parsed.weightKg,
+                parsed.skeletalMuscleMassKg,
+                parsed.bodyFatPercent,
+                parsed.inBodyScore.map { " · \($0)/100" } ?? ""
+            )
             draftScan = parsed
             #endif
         } catch {
@@ -746,7 +752,13 @@ struct InBodySectionView: View {
     private func handlePickedPDF(_ url: URL) {
         do {
             let parsed = try store.scanInBodyFromPDF(url: url)
-            draftBanner = "Datos extraídos del PDF InBody. Verifica y toca Guardar."
+            draftBanner = String(
+                format: "PDF InBody: %.1f kg · %.1f kg MME · %.1f%% grasa%@. Verifica y toca Guardar.",
+                parsed.weightKg,
+                parsed.skeletalMuscleMassKg,
+                parsed.bodyFatPercent,
+                parsed.inBodyScore.map { " · \($0)/100" } ?? ""
+            )
             draftScan = parsed
         } catch {
             store.notify(error.localizedDescription)

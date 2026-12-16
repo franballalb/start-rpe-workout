@@ -212,39 +212,103 @@ final class StartRPETests: XCTestCase {
         XCTAssertEqual(scan.idealWeightKg ?? 0, 69.1, accuracy: 0.05)
     }
 
+    func testInBodyParserHandlesRealLookinBody120TwoColumnLayoutWithBarScales() {
+        // Simula exactamente la salida espacial de 2 columnas + escalas de barras de la hoja real 2026.12.04
+        let ocrText = """
+        ID  Altura  Edad  Sexo  Fecha / hora del test
+        050819-1  177cm  26  Masculino  2026.12.04. 13:22
+        [COL_DERECHA]
+        Puntuación InBody
+        78/100 Puntos
+        Control de Peso
+        Peso Ideal  70.5 kg
+        Control de Peso  - 3.0 kg
+        Control de Grasa  - 3.0 kg
+        Control de Músculo  0.0 kg
+        Parámetros de Investigación
+        Masa de Músculo Esquelético  34.1 kg  ( 29.5~36.1 )
+        Tasa Metabólica Basal  1663 kcal  ( 1584~1854 )
+        Relación Cintura-Cadera  0.90  ( 0.80~0.90 )
+        Nivel de Grasa Visceral  5  ( 1~9 )
+        Grado de Obesidad  107 %  ( 90~110 )
+        [COL_IZQUIERDA]
+        Análisis de Composición Corporal
+        Cantidad total de agua en el cuerpo  Agua Corporal Total  (L)  43.8 ( 38.8~47.4 )
+        Para producir los músculos  Proteínas  (kg)  12.0 ( 10.4~12.7 )
+        Para fortalecer los huesos  Minerales  (kg)  4.14 ( 3.59~4.38 )
+        Para almacenar el exceso de energía  Masa Grasa Corporal  (kg)  13.6 ( 8.3~16.5 )
+        La suma de lo anterior  Peso  (kg)  73.5 ( 58.6~79.3 )
+        Análisis de Músculo-Grasa
+        Peso (kg)  55  70  85  100  115  130  145  160  175  190  205 %
+        73.5
+        MME (kg)  70  80  90  100  110  120  130  140  150  160  170 %
+        34.1
+        Masa Grasa Corporal (kg)  40  60  80  100  160  220  280  340  400  460  520 %
+        13.6
+        Análisis de Obesidad
+        IMC (kg/m²)  10.0  15.0  18.5  22.0  25.0  30.0  35.0  40.0  45.0  50.0  55.0
+        23.5
+        PGC (%)  0.0  5.0  10.0  15.0  20.0  25.0  30.0  35.0  40.0  45.0  50.0
+        18.5
+        Historial de Composición Corporal
+        Peso (kg)  72.0  70.0  70.6  71.3  71.9  68.8  74.9  73.5
+        MME (kg)  33.5  32.7  32.7  33.7  33.4  31.5  34.6  34.1
+        PGC (%)  18.6  17.8  18.5  17.1  18.3  19.3  19.2  18.5
+        """
+
+        let scan = InBodyParser.parse(text: ocrText, profileId: SeedData.profile1Id)
+        XCTAssertEqual(scan.dateKey, "2026-12-04")
+        XCTAssertEqual(scan.inBodyScore, 78)
+        XCTAssertEqual(scan.weightKg, 73.5, accuracy: 0.05)
+        XCTAssertEqual(scan.skeletalMuscleMassKg, 34.1, accuracy: 0.05)
+        XCTAssertEqual(scan.bodyFatMassKg, 13.6, accuracy: 0.05)
+        XCTAssertEqual(scan.bodyFatPercent, 18.5, accuracy: 0.05)
+        XCTAssertEqual(scan.bmi ?? 0, 23.5, accuracy: 0.05)
+        XCTAssertEqual(scan.bmrKcal, 1663)
+        XCTAssertEqual(scan.visceralFatLevel, 5)
+        XCTAssertEqual(scan.waistHipRatio ?? 0, 0.90, accuracy: 0.01)
+        XCTAssertEqual(scan.obesityDegreePct, 107)
+        XCTAssertEqual(scan.totalBodyWaterL ?? 0, 43.8, accuracy: 0.05)
+        XCTAssertEqual(scan.proteinKg ?? 0, 12.0, accuracy: 0.05)
+        XCTAssertEqual(scan.mineralsKg ?? 0, 4.14, accuracy: 0.02)
+        XCTAssertEqual(scan.idealWeightKg ?? 0, 70.5, accuracy: 0.05)
+        XCTAssertEqual(scan.weightControlKg ?? 0, -3.0, accuracy: 0.05)
+        XCTAssertEqual(scan.fatControlKg ?? 0, -3.0, accuracy: 0.05)
+    }
+
     @MainActor
     func testInBodyCoachCrossAnalysisAndBodyweightSync() {
         let store = AppStore(inMemory: true)
 
-        // Perfil 1 arranca con Octubre y Noviembre 2026 precargados
-        XCTAssertEqual(store.profileInBodyScans.count, 2)
-        XCTAssertEqual(store.latestInBodyScan?.dateKey, "2026-11-04")
-        XCTAssertEqual(store.previousInBodyScan?.dateKey, "2026-10-07")
+        // Perfil 1 arranca con Octubre, Noviembre y Diciembre 2026 precargados
+        XCTAssertEqual(store.profileInBodyScans.count, 3)
+        XCTAssertEqual(store.latestInBodyScan?.dateKey, "2026-12-04")
+        XCTAssertEqual(store.previousInBodyScan?.dateKey, "2026-11-04")
 
-        // El Coach Bevel debe generar análisis cruzado de tendencia + proteína/BMR
+        // El Coach Bevel debe generar análisis cruzado de músculo + proteína/BMR
         let report = store.bevelReport
-        XCTAssertTrue(report.recommendations.contains { $0.id == "inbody-trend-cut" })
+        XCTAssertTrue(report.recommendations.contains { $0.id == "inbody-trend-gain" })
         XCTAssertTrue(report.recommendations.contains { $0.id == "inbody-diet-check" })
 
-        // Guardar un nuevo escaneo (ej. Diciembre) debe sincronizar el peso corporal del perfil
-        let decScan = InBodyScan(
-            id: "inbody-2026-12-16",
+        // Guardar un nuevo escaneo futuro debe sincronizar el peso corporal del perfil
+        let nextScan = InBodyScan(
+            id: "inbody-2027-01-04",
             profileId: SeedData.profile1Id,
             measuredAt: Date(),
-            dateKey: "2026-12-16",
+            dateKey: "2027-01-04",
             inBodyScore: 82,
-            weightKg: 68.5,
-            skeletalMuscleMassKg: 33.9,
-            bodyFatMassKg: 9.2,
-            bodyFatPercent: 13.4,
-            bmrKcal: 1650,
-            visceralFatLevel: 2,
-            sourceName: "LookinBody 120 · Dic 2026"
+            weightKg: 71.0,
+            skeletalMuscleMassKg: 34.4,
+            bodyFatMassKg: 11.2,
+            bodyFatPercent: 15.8,
+            bmrKcal: 1670,
+            visceralFatLevel: 3,
+            sourceName: "LookinBody 120 · Ene 2027"
         )
-        store.saveInBodyScan(decScan)
-        XCTAssertEqual(store.profileInBodyScans.count, 3)
-        XCTAssertEqual(store.latestInBodyScan?.dateKey, "2026-12-16")
-        XCTAssertEqual(store.activeProfile.bodyweight ?? 0, decScan.weightLb, accuracy: 0.2)
+        store.saveInBodyScan(nextScan)
+        XCTAssertEqual(store.profileInBodyScans.count, 4)
+        XCTAssertEqual(store.latestInBodyScan?.dateKey, "2027-01-04")
+        XCTAssertEqual(store.activeProfile.bodyweight ?? 0, nextScan.weightLb, accuracy: 0.2)
 
         // Nuevo reporte debe detectar recomposición limpia (grasa baja y MME sube!)
         let nextReport = store.bevelReport

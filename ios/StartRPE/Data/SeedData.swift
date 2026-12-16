@@ -65,7 +65,7 @@ enum SeedData {
             accentHex: "#28CD4F",
             weightUnit: .lb,
             rpeTolerance: 0.5,
-            bodyweight: 152.3,
+            bodyweight: 162.0,
             createdAt: now
         )
         let p2 = UserProfile(
@@ -79,7 +79,7 @@ enum SeedData {
         )
 
         return AppDatabase(
-            schemaVersion: 3,
+            schemaVersion: 4,
             activeProfileId: profile1Id,
             profiles: [p1, p2],
             exercises: baseExerciseCatalog,
@@ -380,7 +380,68 @@ enum SeedData {
             notes: "−4.2 kg grasa (−4.5% PGC), visceral 5→3 y simetría izquierda/derecha perfecta."
         )
 
-        return [novScan, octScan]
+        let decScan = createDecember2026InBodyScan(profileId: profileId)
+        return [decScan, novScan, octScan]
+    }
+
+    static func createDecember2026InBodyScan(profileId: String) -> InBodyScan {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 4
+        comps.hour = 13
+        comps.minute = 22
+        let decDate = Calendar.current.date(from: comps) ?? Date()
+
+        return InBodyScan(
+            id: "inbody-2026-12-04",
+            profileId: profileId,
+            measuredAt: decDate,
+            dateKey: "2026-12-04",
+            inBodyScore: 78,
+            weightKg: 73.5,
+            skeletalMuscleMassKg: 34.1,
+            bodyFatMassKg: 13.6,
+            bodyFatPercent: 18.5,
+            bmi: 23.5,
+            bmrKcal: 1663,
+            visceralFatLevel: 5,
+            waistHipRatio: 0.90,
+            obesityDegreePct: 107,
+            totalBodyWaterL: 43.8,
+            proteinKg: 12.0,
+            mineralsKg: 4.14,
+            idealWeightKg: 70.5,
+            weightControlKg: -3.0,
+            fatControlKg: -3.0,
+            muscleControlKg: 0.0,
+            segmentalLean: InBodySegmental(
+                leftArmKg: 3.30,
+                rightArmKg: 3.41,
+                trunkKg: 26.7,
+                leftLegKg: 9.11,
+                rightLegKg: 9.21,
+                leftArmPct: 103.2,
+                rightArmPct: 106.9,
+                trunkPct: 101.4,
+                leftLegPct: 94.9,
+                rightLegPct: 95.2
+            ),
+            segmentalFat: InBodySegmental(
+                leftArmKg: 0.7,
+                rightArmKg: 0.6,
+                trunkKg: 7.2,
+                leftLegKg: 2.0,
+                rightLegKg: 2.0,
+                leftArmPct: 111.8,
+                rightArmPct: 101.6,
+                trunkPct: 165.0,
+                leftLegPct: 110.7,
+                rightLegPct: 111.4
+            ),
+            sourceName: "LookinBody 120 · Dic 2026",
+            notes: "ID 050819-1 · −1.4 kg peso y −0.8 kg grasa vs Oct en la misma báscula."
+        )
     }
 
     private static let fallbackExercises: [Exercise] = [
