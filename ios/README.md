@@ -19,6 +19,7 @@ App 100% nativa para iPhone (iOS 17+) con acceso directo a **Apple Salud / Apple
    - Conecta tu iPhone por USB, elígelo arriba como destino y pulsa **⌘R (Run)**.
    - *(Primera vez con Apple ID gratuito: en tu iPhone ve a **Ajustes → General → VPN y gestión de dispositivos** → confía en tu perfil de desarrollador.)*
 
-## Permisos nativos incluidos
+## Permisos y módulos nativos incluidos
 - **HealthKit:** lectura directa de entrenamientos del Apple Watch (incluyendo frecuencia cardiaca promedio/máxima y calorías activas), sueño (Profundo, REM, Core), HRV (SDNN), FC en reposo y pasos.
-- **PDFKit:** lectura local y privada de cualquier dieta en PDF desde Archivos / iCloud Drive.
+- **PDFKit:** lectura local y privada de tu dieta en PDF y hojas InBody desde Archivos / iCloud Drive.
+- **Apple Vision OCR + SwiftUI Charts (InBody):** escaneo local de fotos de tu hoja LookinBody / InBody desde Fotos (sin subir nada a la nube), gráficas de evolución (`% Grasa`, `Músculo`, `Peso`, `Score`), análisis segmental y recomendaciones cruzadas con tu dieta y entrenamiento en el Coach Bevel.

@@ -26,6 +26,7 @@ enum CoachSeverity: String {
 enum CoachQuickAction: String {
     case activateDeload
     case openDiet
+    case openInBody
     case syncHealthKit
 }
 
@@ -73,6 +74,7 @@ enum HealthCoachEngine {
         sessions: [WorkoutSession],
         activeDiet: DietPlan?,
         activeDay: RoutineDay?,
+        inBodyScans: [InBodyScan] = [],
         now: Date = Date()
     ) -> BevelHealthReport {
         let todayKey = DateKeyFormatter.localDateKey(from: now)
@@ -389,6 +391,112 @@ enum HealthCoachEngine {
                         quickActionLabel: nil
                     )
                 )
+            }
+        }
+
+        // 5. InBody × Dieta × Entrenamiento (evolución grasa/músculo + proteína g/kg + BMR)
+        let sortedScans = inBodyScans.sorted { $0.measuredAt > $1.measuredAt }
+        if let latestScan = sortedScans.first {
+            if sortedScans.count >= 2 {
+                let prevScan = sortedScans[1]
+                let fatDeltaKg = ((latestScan.bodyFatMassKg - prevScan.bodyFatMassKg) * 10).rounded() / 10
+                let fatDeltaPct = ((latestScan.bodyFatPercent - prevScan.bodyFatPercent) * 10).rounded() / 10
+                let muscleDeltaKg = ((latestScan.skeletalMuscleMassKg - prevScan.skeletalMuscleMassKg) * 10).rounded() / 10
+                let visceralNote: String = {
+                    if let currV = latestScan.visceralFatLevel, let prevV = prevScan.visceralFatLevel, currV < prevV {
+                        return " Grasa visceral bajó de \(prevV) a \(currV)."
+                    }
+                    return ""
+                }()
+
+                if fatDeltaKg <= -0.5 && muscleDeltaKg <= -0.5 {
+                    recs.append(
+                        CoachRecommendation(
+                            id: "inbody-trend-cut",
+                            severity: .positive,
+                            title: String(format: "InBody: %.1f kg grasa (%.1f%% PGC)", fatDeltaKg, fatDeltaPct),
+                            detail: String(
+                                format: "Gran recorte de grasa (%@%% → %@%%), pero tu MME bajó %.1f kg (%.1f → %.1f kg).%@ Prioriza proteína alta y evita llegar a RPE 10 para proteger músculo en el próximo escaneo.",
+                                String(format: "%.1f", prevScan.bodyFatPercent),
+                                String(format: "%.1f", latestScan.bodyFatPercent),
+                                muscleDeltaKg,
+                                prevScan.skeletalMuscleMassKg,
+                                latestScan.skeletalMuscleMassKg,
+                                visceralNote
+                            ),
+                            quickAction: .openInBody,
+                            quickActionLabel: "Ver InBody"
+                        )
+                    )
+                } else if fatDeltaKg <= -0.3 && muscleDeltaKg > -0.5 {
+                    recs.append(
+                        CoachRecommendation(
+                            id: "inbody-trend-recomp",
+                            severity: .positive,
+                            title: String(format: "Recomposición limpia: %.1f kg grasa · %+.1f kg MME", fatDeltaKg, muscleDeltaKg),
+                            detail: String(
+                                format: "Bajaste grasa (%.1f%%) preservando masa muscular esquelética (%.1f kg).%@ Sigue exactamente con este ritmo de carga progresiva y dieta.",
+                                latestScan.bodyFatPercent,
+                                latestScan.skeletalMuscleMassKg,
+                                visceralNote
+                            ),
+                            quickAction: .openInBody,
+                            quickActionLabel: "Ver InBody"
+                        )
+                    )
+                } else if muscleDeltaKg >= 0.4 {
+                    recs.append(
+                        CoachRecommendation(
+                            id: "inbody-trend-gain",
+                            severity: .positive,
+                            title: String(format: "InBody: +%0.1f kg músculo esquelético", muscleDeltaKg),
+                            detail: String(
+                                format: "Tu MME subió a %.1f kg con %.1f%% de grasa corporal. Buen soporte de volumen y recuperación.",
+                                latestScan.skeletalMuscleMassKg,
+                                latestScan.bodyFatPercent
+                            ),
+                            quickAction: .openInBody,
+                            quickActionLabel: "Ver InBody"
+                        )
+                    )
+                }
+            }
+
+            if let diet = activeDiet, latestScan.weightKg > 0 {
+                if let prot = diet.proteinGrams, prot > 0 {
+                    let gPerKg = Double(prot) / latestScan.weightKg
+                    if gPerKg < 1.6 {
+                        recs.append(
+                            CoachRecommendation(
+                                id: "inbody-protein-low",
+                                severity: .warning,
+                                title: String(format: "Proteína justa para %.1f kg (%.1f g/kg)", latestScan.weightKg, gPerKg),
+                                detail: "Con tu peso actual de InBody conviene apuntar a 1.8–2.2 g/kg (~\(Int((latestScan.weightKg * 2.0).rounded())) g/día) para blindar tu masa muscular.",
+                                quickAction: .openDiet,
+                                quickActionLabel: "Ajustar dieta"
+                            )
+                        )
+                    } else if let bmr = latestScan.bmrKcal, let kcal = diet.targetCalories {
+                        let diff = kcal - bmr
+                        let severity: CoachSeverity = diff < 0 ? .warning : .info
+                        let title = diff < 0
+                            ? "Dieta (\(kcal) kcal) debajo de tu BMR (\(bmr) kcal)"
+                            : String(format: "Proteína óptima (%.1f g/kg) · BMR %d kcal", gPerKg, bmr)
+                        let detail = diff < 0
+                            ? "Comer por debajo de tu Tasa Metabólica Basal acelera pérdida de MME. Consulta ajuste calórico o usa tu día libre estratégicamente."
+                            : "Tu plan de \(kcal) kcal está +\(diff) kcal sobre tu BMR de InBody con \(prot) g de proteína para retener tus \(String(format: "%.1f", latestScan.skeletalMuscleMassKg)) kg de músculo."
+                        recs.append(
+                            CoachRecommendation(
+                                id: "inbody-diet-check",
+                                severity: severity,
+                                title: title,
+                                detail: detail,
+                                quickAction: .openInBody,
+                                quickActionLabel: "Ver InBody"
+                            )
+                        )
+                    }
+                }
             }
         }
 

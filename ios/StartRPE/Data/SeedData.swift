@@ -11,7 +11,7 @@ enum SeedData {
             accentHex: "#28CD4F",
             weightUnit: .lb,
             rpeTolerance: 0.5,
-            bodyweight: 185,
+            bodyweight: 152.3,
             createdAt: now
         )
         let p2 = UserProfile(
@@ -25,7 +25,7 @@ enum SeedData {
         )
 
         return AppDatabase(
-            schemaVersion: 1,
+            schemaVersion: 2,
             activeProfileId: profile1Id,
             profiles: [p1, p2],
             exercises: baseExerciseCatalog,
@@ -33,7 +33,8 @@ enum SeedData {
             sessions: [],
             watchWorkouts: [],
             dailyHealth: [],
-            dietPlans: [createDietaDiciembre(profileId: profile1Id, now: now)]
+            dietPlans: [createDietaDiciembre(profileId: profile1Id, now: now)],
+            inBodyScans: createInitialInBodyScans(profileId: profile1Id)
         )
     }
 
@@ -482,5 +483,122 @@ enum SeedData {
             createdAt: now,
             updatedAt: now
         )
+    }
+
+    static func createInitialInBodyScans(profileId: String) -> [InBodyScan] {
+        func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date {
+            var comps = DateComponents()
+            comps.year = year
+            comps.month = month
+            comps.day = day
+            comps.hour = hour
+            comps.minute = minute
+            return Calendar.current.date(from: comps) ?? Date()
+        }
+
+        let octDate = makeDate(year: 2026, month: 10, day: 7, hour: 13, minute: 1)
+        let novDate = makeDate(year: 2026, month: 11, day: 4, hour: 12, minute: 47)
+
+        let octScan = InBodyScan(
+            id: "inbody-2026-10-07",
+            profileId: profileId,
+            measuredAt: octDate,
+            dateKey: "2026-10-07",
+            inBodyScore: 78,
+            weightKg: 74.9,
+            skeletalMuscleMassKg: 34.6,
+            bodyFatMassKg: 14.4,
+            bodyFatPercent: 19.2,
+            bmi: 23.9,
+            bmrKcal: 1676,
+            visceralFatLevel: 5,
+            waistHipRatio: 0.91,
+            obesityDegreePct: 109,
+            totalBodyWaterL: 44.2,
+            proteinKg: 12.1,
+            mineralsKg: 4.18,
+            idealWeightKg: 71.2,
+            weightControlKg: -3.7,
+            fatControlKg: -3.7,
+            muscleControlKg: 0.0,
+            segmentalLean: InBodySegmental(
+                leftArmKg: 3.30,
+                rightArmKg: 3.41,
+                trunkKg: 27.1,
+                leftLegKg: 9.21,
+                rightLegKg: 9.31,
+                leftArmPct: 104.3,
+                rightArmPct: 107.9,
+                trunkPct: 102.4,
+                leftLegPct: 94.8,
+                rightLegPct: 95.9
+            ),
+            segmentalFat: InBodySegmental(
+                leftArmKg: 0.7,
+                rightArmKg: 0.7,
+                trunkKg: 7.7,
+                leftLegKg: 2.0,
+                rightLegKg: 2.1,
+                leftArmPct: 120.2,
+                rightArmPct: 110.6,
+                trunkPct: 176.8,
+                leftLegPct: 114.8,
+                rightLegPct: 115.9
+            ),
+            sourceName: "LookinBody 120 · Oct 2026",
+            notes: "Línea base inicial · 177 cm, 26 años."
+        )
+
+        let novScan = InBodyScan(
+            id: "inbody-2026-11-04",
+            profileId: profileId,
+            measuredAt: novDate,
+            dateKey: "2026-11-04",
+            inBodyScore: 80,
+            weightKg: 69.1,
+            skeletalMuscleMassKg: 33.6,
+            bodyFatMassKg: 10.2,
+            bodyFatPercent: 14.7,
+            bmi: 22.1,
+            bmrKcal: 1643,
+            visceralFatLevel: 3,
+            waistHipRatio: 0.88,
+            obesityDegreePct: 100,
+            totalBodyWaterL: 43.1,
+            proteinKg: 11.8,
+            mineralsKg: 3.99,
+            idealWeightKg: 69.1,
+            weightControlKg: 0.0,
+            fatControlKg: 0.0,
+            muscleControlKg: 0.0,
+            segmentalLean: InBodySegmental(
+                leftArmKg: 3.30,
+                rightArmKg: 3.30,
+                trunkKg: 26.5,
+                leftLegKg: 9.11,
+                rightLegKg: 9.11,
+                leftArmPct: 105.4,
+                rightArmPct: 107.7,
+                trunkPct: 102.4,
+                leftLegPct: 95.7,
+                rightLegPct: 96.3
+            ),
+            segmentalFat: InBodySegmental(
+                leftArmKg: 0.4,
+                rightArmKg: 0.4,
+                trunkKg: 5.1,
+                leftLegKg: 1.6,
+                rightLegKg: 1.6,
+                leftArmPct: 71.4,
+                rightArmPct: 65.4,
+                trunkPct: 116.6,
+                leftLegPct: 87.7,
+                rightLegPct: 88.3
+            ),
+            sourceName: "LookinBody 120 · Nov 2026",
+            notes: "−4.2 kg grasa (−4.5% PGC), visceral 5→3 y simetría izquierda/derecha perfecta."
+        )
+
+        return [novScan, octScan]
     }
 }

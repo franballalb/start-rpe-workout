@@ -163,5 +163,91 @@ final class StartRPETests: XCTestCase {
         XCTAssertEqual(store.profileSessions.count, 0)
         XCTAssertEqual(store.profileWatchWorkouts.count, 0)
         XCTAssertNil(store.activeDietPlan)
+        XCTAssertEqual(store.profileInBodyScans.count, 0)
+    }
+
+    func testInBodyParserHandlesLookinBody120SpanishOCR() {
+        let ocrText = """
+        InBody  LookinBody 120
+        ID 011020-1fba  Altura 177cm  Edad 26  Sexo Masculino
+        Fecha / hora del test  2026.11.04. 12:47
+        Análisis de Composición Corporal
+        Agua Corporal Total (L)  43.1  (38.8~47.4)
+        Proteínas (kg)  11.8  (10.4~12.7)
+        Minerales (kg)  3.99  (3.59~4.38)
+        Masa Grasa Corporal (kg)  10.2  (8.3~16.5)
+        Peso (kg)  69.1  (58.6~79.3)
+        Análisis de Músculo - Grasa
+        MME Masa de Músculo Esquelético (kg)  33.6  (29.5~36.1)
+        IMC Índice de Masa Corporal (kg/m²)  22.1
+        PGC Porcentaje de Grasa Corporal (%)  14.7
+        Puntuación InBody  80 /100 puntos
+        Control de Peso
+        Peso Ideal  69.1 kg
+        Control de Peso  0.0 kg
+        Control de Grasa  0.0 kg
+        Control de Músculo  0.0 kg
+        Parámetros de Investigación
+        Tasa Metabólica Basal  1643 kcal (1511~1765)
+        Relación Cintura-Cadera  0.88 (0.80~0.90)
+        Nivel de Grasa Visceral  3 (1~9)
+        Grado de Obesidad  100 % (90~110)
+        """
+
+        let scan = InBodyParser.parse(text: ocrText, profileId: SeedData.profile1Id)
+        XCTAssertEqual(scan.dateKey, "2026-11-04")
+        XCTAssertEqual(scan.inBodyScore, 80)
+        XCTAssertEqual(scan.weightKg, 69.1, accuracy: 0.05)
+        XCTAssertEqual(scan.skeletalMuscleMassKg, 33.6, accuracy: 0.05)
+        XCTAssertEqual(scan.bodyFatMassKg, 10.2, accuracy: 0.05)
+        XCTAssertEqual(scan.bodyFatPercent, 14.7, accuracy: 0.05)
+        XCTAssertEqual(scan.bmi ?? 0, 22.1, accuracy: 0.05)
+        XCTAssertEqual(scan.bmrKcal, 1643)
+        XCTAssertEqual(scan.visceralFatLevel, 3)
+        XCTAssertEqual(scan.waistHipRatio ?? 0, 0.88, accuracy: 0.01)
+        XCTAssertEqual(scan.obesityDegreePct, 100)
+        XCTAssertEqual(scan.totalBodyWaterL ?? 0, 43.1, accuracy: 0.05)
+        XCTAssertEqual(scan.proteinKg ?? 0, 11.8, accuracy: 0.05)
+        XCTAssertEqual(scan.mineralsKg ?? 0, 3.99, accuracy: 0.02)
+        XCTAssertEqual(scan.idealWeightKg ?? 0, 69.1, accuracy: 0.05)
+    }
+
+    @MainActor
+    func testInBodyCoachCrossAnalysisAndBodyweightSync() {
+        let store = AppStore(inMemory: true)
+
+        // Perfil 1 arranca con Octubre y Noviembre 2026 precargados
+        XCTAssertEqual(store.profileInBodyScans.count, 2)
+        XCTAssertEqual(store.latestInBodyScan?.dateKey, "2026-11-04")
+        XCTAssertEqual(store.previousInBodyScan?.dateKey, "2026-10-07")
+
+        // El Coach Bevel debe generar análisis cruzado de tendencia + proteína/BMR
+        let report = store.bevelReport
+        XCTAssertTrue(report.recommendations.contains { $0.id == "inbody-trend-cut" })
+        XCTAssertTrue(report.recommendations.contains { $0.id == "inbody-diet-check" })
+
+        // Guardar un nuevo escaneo (ej. Diciembre) debe sincronizar el peso corporal del perfil
+        let decScan = InBodyScan(
+            id: "inbody-2026-12-16",
+            profileId: SeedData.profile1Id,
+            measuredAt: Date(),
+            dateKey: "2026-12-16",
+            inBodyScore: 82,
+            weightKg: 68.5,
+            skeletalMuscleMassKg: 33.9,
+            bodyFatMassKg: 9.2,
+            bodyFatPercent: 13.4,
+            bmrKcal: 1650,
+            visceralFatLevel: 2,
+            sourceName: "LookinBody 120 · Dic 2026"
+        )
+        store.saveInBodyScan(decScan)
+        XCTAssertEqual(store.profileInBodyScans.count, 3)
+        XCTAssertEqual(store.latestInBodyScan?.dateKey, "2026-12-16")
+        XCTAssertEqual(store.activeProfile.bodyweight ?? 0, decScan.weightLb, accuracy: 0.2)
+
+        // Nuevo reporte debe detectar recomposición limpia (grasa baja y MME sube!)
+        let nextReport = store.bevelReport
+        XCTAssertTrue(nextReport.recommendations.contains { $0.id == "inbody-trend-recomp" })
     }
 }

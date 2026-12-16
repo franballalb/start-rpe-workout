@@ -165,8 +165,68 @@ struct DietPlan: Identifiable, Codable, Hashable {
     var updatedAt: Date
 }
 
+struct InBodySegmental: Codable, Hashable {
+    var leftArmKg: Double?
+    var rightArmKg: Double?
+    var trunkKg: Double?
+    var leftLegKg: Double?
+    var rightLegKg: Double?
+    var leftArmPct: Double?
+    var rightArmPct: Double?
+    var trunkPct: Double?
+    var leftLegPct: Double?
+    var rightLegPct: Double?
+
+    var armSymmetryPct: Double? {
+        guard let l = leftArmKg, let r = rightArmKg, max(l, r) > 0 else { return nil }
+        return (min(l, r) / max(l, r)) * 100.0
+    }
+
+    var legSymmetryPct: Double? {
+        guard let l = leftLegKg, let r = rightLegKg, max(l, r) > 0 else { return nil }
+        return (min(l, r) / max(l, r)) * 100.0
+    }
+}
+
+struct InBodyScan: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    var measuredAt: Date
+    /// Fecha local YYYY-MM-DD para ordenar y deduplicar mediciones.
+    var dateKey: String
+    var inBodyScore: Int?
+    var weightKg: Double
+    var skeletalMuscleMassKg: Double
+    var bodyFatMassKg: Double
+    var bodyFatPercent: Double
+    var bmi: Double?
+    var bmrKcal: Int?
+    var visceralFatLevel: Int?
+    var waistHipRatio: Double?
+    var obesityDegreePct: Int?
+    var totalBodyWaterL: Double?
+    var proteinKg: Double?
+    var mineralsKg: Double?
+    var idealWeightKg: Double?
+    var weightControlKg: Double?
+    var fatControlKg: Double?
+    var muscleControlKg: Double?
+    var segmentalLean: InBodySegmental?
+    var segmentalFat: InBodySegmental?
+    var sourceName: String = "InBody"
+    var notes: String?
+
+    var leanBodyMassKg: Double {
+        max(0, ((weightKg - bodyFatMassKg) * 10).rounded() / 10)
+    }
+
+    var weightLb: Double {
+        ((weightKg * 2.20462) * 10).rounded() / 10
+    }
+}
+
 struct AppDatabase: Codable {
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
     var activeProfileId: String
     var profiles: [UserProfile]
     var exercises: [Exercise]
@@ -175,6 +235,58 @@ struct AppDatabase: Codable {
     var watchWorkouts: [WatchWorkoutRecord]
     var dailyHealth: [DailyHealthRecord]
     var dietPlans: [DietPlan]
+    var inBodyScans: [InBodyScan] = []
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case activeProfileId
+        case profiles
+        case exercises
+        case routines
+        case sessions
+        case watchWorkouts
+        case dailyHealth
+        case dietPlans
+        case inBodyScans
+    }
+
+    init(
+        schemaVersion: Int = 2,
+        activeProfileId: String,
+        profiles: [UserProfile],
+        exercises: [Exercise],
+        routines: [Routine],
+        sessions: [WorkoutSession],
+        watchWorkouts: [WatchWorkoutRecord],
+        dailyHealth: [DailyHealthRecord],
+        dietPlans: [DietPlan],
+        inBodyScans: [InBodyScan] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.activeProfileId = activeProfileId
+        self.profiles = profiles
+        self.exercises = exercises
+        self.routines = routines
+        self.sessions = sessions
+        self.watchWorkouts = watchWorkouts
+        self.dailyHealth = dailyHealth
+        self.dietPlans = dietPlans
+        self.inBodyScans = inBodyScans
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        activeProfileId = try c.decode(String.self, forKey: .activeProfileId)
+        profiles = try c.decode([UserProfile].self, forKey: .profiles)
+        exercises = try c.decode([Exercise].self, forKey: .exercises)
+        routines = try c.decode([Routine].self, forKey: .routines)
+        sessions = try c.decode([WorkoutSession].self, forKey: .sessions)
+        watchWorkouts = try c.decodeIfPresent([WatchWorkoutRecord].self, forKey: .watchWorkouts) ?? []
+        dailyHealth = try c.decodeIfPresent([DailyHealthRecord].self, forKey: .dailyHealth) ?? []
+        dietPlans = try c.decodeIfPresent([DietPlan].self, forKey: .dietPlans) ?? []
+        inBodyScans = try c.decodeIfPresent([InBodyScan].self, forKey: .inBodyScans) ?? []
+    }
 }
 
 enum DateKeyFormatter {

@@ -25,6 +25,8 @@ struct HealthHubView: View {
                         watchSection
                     case .diet:
                         dietSection
+                    case .inBody:
+                        InBodySectionView(store: store)
                     }
                 }
                 .padding(.horizontal, 16)

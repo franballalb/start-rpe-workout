@@ -25,8 +25,9 @@ final class AppStore {
 
     enum HealthSection: String, CaseIterable, Identifiable {
         case coach = "Coach"
-        case watch = "Watch & Sueño"
+        case watch = "Watch"
         case diet = "Dieta"
+        case inBody = "InBody"
 
         var id: String { rawValue }
     }
@@ -44,8 +45,12 @@ final class AppStore {
             let fileURL = dir?.appendingPathComponent("start_rpe_db.json")
             self.storageURL = fileURL
             if let fileURL, let data = try? Data(contentsOf: fileURL),
-               let decoded = try? JSONDecoder().decode(AppDatabase.self, from: data),
+               var decoded = try? JSONDecoder().decode(AppDatabase.self, from: data),
                !decoded.profiles.isEmpty {
+                if decoded.schemaVersion < 2 && decoded.inBodyScans.isEmpty {
+                    decoded.inBodyScans = SeedData.createInitialInBodyScans(profileId: SeedData.profile1Id)
+                    decoded.schemaVersion = 2
+                }
                 self.db = decoded
             } else {
                 self.db = SeedData.createInitialDatabase()
@@ -102,6 +107,20 @@ final class AppStore {
         profileDietPlans.first { $0.active } ?? profileDietPlans.first
     }
 
+    var profileInBodyScans: [InBodyScan] {
+        db.inBodyScans
+            .filter { $0.profileId == activeProfile.id }
+            .sorted { $0.measuredAt > $1.measuredAt }
+    }
+
+    var latestInBodyScan: InBodyScan? {
+        profileInBodyScans.first
+    }
+
+    var previousInBodyScan: InBodyScan? {
+        profileInBodyScans.dropFirst().first
+    }
+
     var todayDateKey: String {
         DateKeyFormatter.localDateKey()
     }
@@ -117,7 +136,8 @@ final class AppStore {
             watchWorkouts: profileWatchWorkouts,
             sessions: profileSessions,
             activeDiet: activeDietPlan,
-            activeDay: activeDay
+            activeDay: activeDay,
+            inBodyScans: profileInBodyScans
         )
     }
 
@@ -475,6 +495,46 @@ final class AppStore {
         saveToDisk()
     }
 
+    // MARK: - InBody Scans (Vision OCR / PDF / Manual)
+
+    func saveInBodyScan(_ scan: InBodyScan) {
+        if let idx = db.inBodyScans.firstIndex(where: { $0.id == scan.id }) {
+            db.inBodyScans[idx] = scan
+        } else {
+            db.inBodyScans.insert(scan, at: 0)
+        }
+
+        // Si es el escaneo más reciente del perfil, sincronizar peso corporal automáticamente
+        if let latest = profileInBodyScans.first,
+           latest.weightKg > 0,
+           let pIdx = db.profiles.firstIndex(where: { $0.id == scan.profileId }) {
+            let unit = db.profiles[pIdx].weightUnit
+            db.profiles[pIdx].bodyweight = unit == .kg ? latest.weightKg : latest.weightLb
+        }
+
+        healthSection = .inBody
+        saveToDisk()
+        notify(String(format: "InBody guardado (%.1f kg · %.1f%% grasa · %.1f kg MME).", scan.weightKg, scan.bodyFatPercent, scan.skeletalMuscleMassKg))
+    }
+
+    func deleteInBodyScan(_ scanId: String) {
+        db.inBodyScans.removeAll { $0.id == scanId }
+        saveToDisk()
+        notify("Medición InBody eliminada.")
+    }
+
+    #if canImport(UIKit)
+    func scanInBodyFromImageData(_ data: Data) async throws -> InBodyScan {
+        let text = try await InBodyParser.extractText(fromImageData: data)
+        return InBodyParser.parse(text: text, profileId: activeProfile.id, sourceName: "Foto InBody (Vision OCR)")
+    }
+    #endif
+
+    func scanInBodyFromPDF(url: URL) throws -> InBodyScan {
+        let text = try InBodyParser.extractText(fromPDF: url)
+        return InBodyParser.parse(text: text, profileId: activeProfile.id, sourceName: url.lastPathComponent)
+    }
+
     func executeCoachAction(_ action: CoachQuickAction) {
         switch action {
         case .activateDeload:
@@ -484,6 +544,9 @@ final class AppStore {
         case .openDiet:
             selectedTab = .health
             healthSection = .diet
+        case .openInBody:
+            selectedTab = .health
+            healthSection = .inBody
         case .syncHealthKit:
             Task { await syncHealthKit() }
         }
