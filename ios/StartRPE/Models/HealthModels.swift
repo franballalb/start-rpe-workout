@@ -1,0 +1,211 @@
+import Foundation
+
+enum SleepQuality: String, Codable {
+    case poor
+    case fair
+    case good
+    case optimal
+
+    static func classify(minutes: Int?) -> SleepQuality? {
+        guard let minutes, minutes > 0 else { return nil }
+        if minutes >= 450 { return .optimal }
+        if minutes >= 405 { return .good }
+        if minutes >= 345 { return .fair }
+        return .poor
+    }
+}
+
+struct WatchWorkoutRecord: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    /// UUID de HKWorkout (para deduplicar cada sincronización de HealthKit).
+    var healthKitUUID: String?
+    var activityType: String
+    var startedAt: Date
+    var endedAt: Date?
+    var durationSeconds: Int
+    var activeCalories: Int?
+    var totalCalories: Int?
+    var avgHeartRate: Int?
+    var maxHeartRate: Int?
+    var minHeartRate: Int?
+    var distanceKm: Double?
+    var sourceName: String
+    var linkedSessionId: String?
+    var importedAt: Date
+
+    var spanishActivityLabel: String {
+        let key = activityType
+            .lowercased()
+            .replacingOccurrences(of: "hkworkoutactivitytype", with: "")
+            .filter { $0.isLetter || $0.isNumber }
+        switch key {
+        case "traditionalstrengthtraining": return "Entrenamiento de fuerza"
+        case "functionalstrengthtraining": return "Fuerza funcional"
+        case "highintensityintervaltraining", "hiit": return "HIIT / Intervalos"
+        case "coretraining": return "Core / Abdomen"
+        case "walking": return "Caminata"
+        case "running": return "Carrera"
+        case "cycling": return "Ciclismo"
+        case "indoorcycling": return "Bici estática"
+        case "stairclimbing", "stairs": return "Escaladora"
+        case "elliptical": return "Elíptica"
+        case "rowing": return "Remo"
+        case "swimming": return "Natación"
+        case "yoga": return "Yoga / Movilidad"
+        case "pilates": return "Pilates"
+        case "mixedcardio": return "Cardio mixto"
+        default: return activityType
+        }
+    }
+}
+
+struct DailyHealthRecord: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    /// Fecha local en formato YYYY-MM-DD (clave única por perfil).
+    let dateKey: String
+    var sleepDurationMinutes: Int?
+    var sleepDeepMinutes: Int?
+    var sleepRemMinutes: Int?
+    var sleepCoreMinutes: Int?
+    var sleepAwakeMinutes: Int?
+    var restingHeartRate: Int?
+    var hrvMs: Int?
+    var steps: Int?
+    var activeCalories: Int?
+    var bodyweightKg: Double?
+    // Adherencia diaria de Dieta PDF
+    var completedMealIds: [String] = []
+    var completedSupplements: [String] = []
+    var waterLiters: Double = 0
+    var isFreeDay: Bool = false
+    var sourceName: String = "Apple Salud"
+    var updatedAt: Date
+}
+
+enum DietGoalType: String, Codable, CaseIterable, Identifiable {
+    case fatLoss = "fat_loss"
+    case recomp
+    case maintenance
+    case muscleGain = "muscle_gain"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .fatLoss: return "Control de grasa / Déficit"
+        case .recomp: return "Recomposición corporal"
+        case .maintenance: return "Mantenimiento"
+        case .muscleGain: return "Volumen / Masa muscular"
+        }
+    }
+}
+
+struct DietEquivalents: Codable, Hashable {
+    var vegetables: Int?
+    var fruits: Int?
+    var cereals: Int?
+    var protein: Int?
+    var fats: Int?
+
+    var chips: [String] {
+        var result: [String] = []
+        if let v = vegetables, v > 0 { result.append("\(v)V") }
+        if let f = fruits, f > 0 { result.append("\(f)F") }
+        if let c = cereals, c > 0 { result.append("\(c)C") }
+        if let p = protein, p > 0 { result.append("\(p)P") }
+        if let g = fats, g > 0 { result.append("\(g)G") }
+        return result
+    }
+}
+
+struct DietMeal: Identifiable, Codable, Hashable {
+    let id: String
+    var order: Int
+    var name: String
+    var timeWindow: String?
+    var equivalents: DietEquivalents?
+    var items: [String]
+}
+
+struct AnthropometrySnapshot: Codable, Hashable {
+    var date: String?
+    var waistCm: Double?
+    var quadCm: Double?
+    var hipCm: Double?
+    var weightKg: Double?
+    var skinfoldsMm: [String: Double]?
+}
+
+struct DietPlan: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    var name: String
+    var fileName: String?
+    var nutritionist: String?
+    var planDate: String?
+    var durationWeeks: Int?
+    var goalType: DietGoalType
+    var goalLabel: String
+    var targetCalories: Int?
+    var proteinGrams: Int?
+    var carbsGrams: Int?
+    var fatGrams: Int?
+    var macrosEstimatedFromEquivalents: Bool = false
+    var waterTargetLiters: Double = 2.5
+    var meals: [DietMeal]
+    var supplements: [String]
+    var freeFoods: [String] = []
+    var guidelines: [String] = []
+    var labStudiesNote: String?
+    var anthropometry: AnthropometrySnapshot?
+    var active: Bool
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+struct AppDatabase: Codable {
+    var schemaVersion: Int = 1
+    var activeProfileId: String
+    var profiles: [UserProfile]
+    var exercises: [Exercise]
+    var routines: [Routine]
+    var sessions: [WorkoutSession]
+    var watchWorkouts: [WatchWorkoutRecord]
+    var dailyHealth: [DailyHealthRecord]
+    var dietPlans: [DietPlan]
+}
+
+enum DateKeyFormatter {
+    static func localDateKey(from date: Date = Date()) -> String {
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.year, .month, .day], from: date)
+        let y = comps.year ?? 2026
+        let m = comps.month ?? 1
+        let d = comps.day ?? 1
+        return String(format: "%04d-%02d-%02d", y, m, d)
+    }
+
+    static func formatMinutes(_ minutes: Int?) -> String {
+        guard let minutes, minutes > 0 else { return "—" }
+        let h = minutes / 60
+        let m = minutes % 60
+        if h == 0 { return "\(m)m" }
+        return m == 0 ? "\(h)h" : String(format: "%dh %02dm", h, m)
+    }
+
+    static func shortDate(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "es_MX")
+        df.dateFormat = "d MMM yyyy"
+        return df.string(from: date)
+    }
+
+    static func shortTime(_ date: Date) -> String {
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "es_MX")
+        df.dateFormat = "HH:mm"
+        return df.string(from: date)
+    }
+}

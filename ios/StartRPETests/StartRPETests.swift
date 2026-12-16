@@ -1,0 +1,167 @@
+import XCTest
+@testable import StartRPE
+
+final class StartRPETests: XCTestCase {
+    func testProgressionEngineTripleAndDDPAndRpe10Brake() {
+        let ex = SeedData.baseExerciseCatalog.first { $0.id == "bench_press" }
+        let reTriple = RoutineExercise(
+            id: "re-1",
+            exerciseId: "bench_press",
+            customLabel: nil,
+            order: 1,
+            progression: ProgressionConfig(
+                kind: .tripleProgression,
+                minSets: 3,
+                maxSets: 4,
+                minReps: 6,
+                maxReps: 10,
+                targetRpe: 8.5,
+                requireCleanReps: true
+            ),
+            weightIncrement: 5,
+            initialWeightKg: nil,
+            initialWeightLb: 185,
+            restSeconds: 150
+        )
+
+        let now = Date()
+        let cleanMaxSets = (1...3).map { i in
+            SetLog(id: "s\(i)", routineExerciseId: "re-1", exerciseId: "bench_press", setIndex: i, type: .working, weight: 185, reps: 10, rpe: 8.5, repQuality: .clean, completedAt: now)
+        }
+        let recAddSet = ProgressionEngine.evaluate(routineExercise: reTriple, exercise: ex, unit: .lb, rpeTolerance: 0.5, sessionDeload: false, recentSessions: [cleanMaxSets])
+        XCTAssertEqual(recAddSet.action, .increaseSets)
+        XCTAssertEqual(recAddSet.suggestedSets, 4)
+
+        let rpe10Sets = [
+            SetLog(id: "s1", routineExerciseId: "re-1", exerciseId: "bench_press", setIndex: 1, type: .working, weight: 185, reps: 10, rpe: 10.0, repQuality: .clean, completedAt: now)
+        ]
+        let recBrake = ProgressionEngine.evaluate(routineExercise: reTriple, exercise: ex, unit: .lb, rpeTolerance: 0.5, sessionDeload: false, recentSessions: [rpe10Sets])
+        XCTAssertEqual(recBrake.action, .hold)
+
+        let recDeload = ProgressionEngine.evaluate(routineExercise: reTriple, exercise: ex, unit: .lb, rpeTolerance: 0.5, sessionDeload: true, recentSessions: [cleanMaxSets])
+        XCTAssertEqual(recDeload.action, .deload)
+        XCTAssertEqual(recDeload.suggestedWeight, 165)
+    }
+
+    func testDietPDFParserHandlesDietaDiciembreSMAE() {
+        let text = """
+        FRAN BALLESTEROS 04 DICIEMBRE 26
+        Ln. Mariel Espinosa Solis
+        Objetivo: CONTROL DE GRASA 2,150 KCAL | Duración: 4 semanas
+        Turno v f C P G ENTRE HORAS:
+        1 2 1 2 4 2 6:00 – 10:00
+        2 1 1 3 1 11:00 – 13:00
+        3 2 3 5 4 2:00 -4:00
+        4 1 3 1 5:00 – 7:00
+        5 2 3 5 3 Máx 10:00pm
+        DESAYUNO:
+        Claras 1 tz con vegetales
+        COLACIÓN:
+        1 Scoop proteína SF + creatina
+        COMIDA:
+        OPCIONES de Proteína: 200g en peso crudo
+        COLACION:
+        1 tz frutos rojos
+        Cena:
+        200g pescado
+        + 1 SCOOP DE CASEINA ANTES DE DORMIR
+        ESTUDIOS: ENERO 4: GLUCOSA, INSULINA 25 HIDROXI VITAMINA D
+        SUPLEMENTOS:
+        CREATINA 7.5g
+        PROTEINA SF
+        ANTROPOMETRIA
+        CINTURA CM 96.5
+        CUAD. 80
+        INDICACIONES:
+        Agua: 2 a 3 litros de agua natural al día
+        """
+
+        let plan = DietPDFParser.parse(text: text, profileId: SeedData.profile1Id, fileName: "Dieta_Diciembre.pdf")
+        XCTAssertEqual(plan.targetCalories, 2150)
+        XCTAssertEqual(plan.goalType, .fatLoss)
+        XCTAssertEqual(plan.meals.count, 5)
+        XCTAssertEqual(plan.supplements.count, 2)
+        XCTAssertEqual(plan.waterTargetLiters, 2.5)
+        XCTAssertEqual(plan.anthropometry?.waistCm, 96.5)
+        XCTAssertTrue(plan.macrosEstimatedFromEquivalents)
+    }
+
+    func testHealthCoachBevelFatigueAndDeloadRecommendation() {
+        let now = Date()
+        let cal = Calendar.current
+        let d0 = DateKeyFormatter.localDateKey(from: now)
+        let d1 = DateKeyFormatter.localDateKey(from: cal.date(byAdding: .day, value: -1, to: now)!)
+        let d2 = DateKeyFormatter.localDateKey(from: cal.date(byAdding: .day, value: -2, to: now)!)
+        let profile = SeedData.createInitialDatabase(now: now).profiles[0]
+        let diet = SeedData.createDietaDiciembre(profileId: profile.id, now: now)
+
+        let health = [
+            DailyHealthRecord(id: "h0", profileId: profile.id, dateKey: d0, sleepDurationMinutes: 300, restingHeartRate: 62, hrvMs: 46, waterLiters: 0.5, updatedAt: now),
+            DailyHealthRecord(id: "h1", profileId: profile.id, dateKey: d1, sleepDurationMinutes: 450, restingHeartRate: 54, hrvMs: 66, updatedAt: now),
+            DailyHealthRecord(id: "h2", profileId: profile.id, dateKey: d2, sleepDurationMinutes: 450, restingHeartRate: 54, hrvMs: 66, updatedAt: now),
+        ]
+        let heavySession = WorkoutSession(
+            id: "s1",
+            profileId: profile.id,
+            routineId: "r1",
+            routineDayId: "d1",
+            routineDayName: "Día 1",
+            startedAt: now.addingTimeInterval(-86400),
+            completedAt: now.addingTimeInterval(-82800),
+            unit: .lb,
+            sets: (1...12).map { i in
+                SetLog(id: "set\(i)", routineExerciseId: "re1", exerciseId: "bench_press", setIndex: i, type: .working, weight: 185, reps: 8, rpe: 9.4, completedAt: now)
+            }
+        )
+
+        let report = HealthCoachEngine.evaluate(
+            profile: profile,
+            dailyHealth: health,
+            watchWorkouts: [],
+            sessions: [heavySession],
+            activeDiet: diet,
+            activeDay: nil,
+            now: now
+        )
+
+        XCTAssertEqual(report.readinessLevel, .recover)
+        XCTAssertTrue(report.suggestDeload)
+        XCTAssertEqual(report.targetStrainMin, 15)
+        XCTAssertEqual(report.targetStrainMax, 35)
+    }
+
+    @MainActor
+    func testAppStoreProfileIsolationWatchAutoLinkingAndDietAdherence() {
+        let store = AppStore(inMemory: true)
+        XCTAssertEqual(store.activeProfile.id, SeedData.profile1Id)
+        XCTAssertNotNil(store.activeDietPlan)
+
+        // Guarda una sesión hoy en Perfil 1 y luego importa demo Apple Watch
+        let routine = store.activeRoutine!
+        let day = store.activeDay!
+        let firstEx = day.exercises[0]
+        store.saveWorkoutSession(
+            day: day,
+            routine: routine,
+            sets: [
+                SetLog(id: "set-1", routineExerciseId: firstEx.id, exerciseId: firstEx.exerciseId, setIndex: 1, type: .working, weight: 225, reps: 6, rpe: 8.5, completedAt: Date())
+            ],
+            elapsedSeconds: 3600
+        )
+        store.toggleMeal("meal-1")
+        store.adjustWater(by: 1.5)
+        store.loadDemoWatchData()
+
+        // Debe vincularse automáticamente y conservar adherencia de dieta
+        XCTAssertEqual(store.profileWatchWorkouts.count, 1)
+        XCTAssertEqual(store.profileWatchWorkouts[0].linkedSessionId, store.profileSessions[0].id)
+        XCTAssertEqual(store.todayHealthRecord?.completedMealIds, ["meal-1"])
+        XCTAssertEqual(store.todayHealthRecord?.waterLiters, 1.5)
+
+        // Cambiar a Perfil 2 (Isa) debe estar 100% aislado
+        store.switchProfile(to: SeedData.profile2Id)
+        XCTAssertEqual(store.profileSessions.count, 0)
+        XCTAssertEqual(store.profileWatchWorkouts.count, 0)
+        XCTAssertNil(store.activeDietPlan)
+    }
+}
