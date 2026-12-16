@@ -719,7 +719,7 @@ body {
   border-radius: var(--radius-tab);
   padding: 6px;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.7);
 }
@@ -1086,3 +1086,217 @@ body {
   flex-direction: column;
   gap: 4px;
 }
+
+/* ==================== PHASE 6A: HEALTHHUB ==================== */
+
+.health-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--bg-hist);
+  border: 1px solid var(--bg-forest);
+  border-radius: var(--radius-row);
+  padding: 12px 14px;
+}
+
+.health-status-strip.status-poor {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.35);
+}
+
+.health-status-strip.status-fair {
+  background: rgba(113, 96, 209, 0.12);
+  border-color: rgba(113, 96, 209, 0.35);
+}
+
+.health-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-green);
+  flex-shrink: 0;
+}
+
+.health-status-strip.status-poor .health-status-dot {
+  background: #ef4444;
+}
+
+.health-status-strip.status-fair .health-status-dot,
+.health-status-strip.status-no_data .health-status-dot {
+  background: var(--accent-violet);
+}
+
+.health-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.health-metric-card {
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.health-metric-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--ink-secondary);
+}
+
+.health-metric-value {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.health-metric-value.accent-green {
+  color: var(--accent-green);
+}
+
+.health-metric-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.watch-workout-row {
+  background: var(--bg-chip-dark);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.watch-workout-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.watch-telemetry-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.watch-chip {
+  font-size: 11px;
+  color: var(--ink-row);
+  background: var(--bg-surface);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
+}
+
+.watch-chip.hr {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.25);
+}
+
+.watch-link-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rule);
+}
+
+.watch-linked-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--accent-green);
+  background: var(--bg-hist);
+  border: 1px solid var(--bg-forest);
+  border-radius: 999px;
+  padding: 4px 10px;
+  max-width: 100%;
+}
+
+.watch-link-select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-btn-dark);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 6px 9px;
+  color: var(--ink-primary);
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.health-code-box {
+  background: var(--bg-page);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  padding: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ink-row);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.health-subtabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: var(--bg-chip-dark);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  padding: 4px;
+  margin-bottom: 12px;
+}
+
+.health-subtab-btn {
+  background: transparent;
+  border: none;
+  border-radius: 10px;
+  padding: 7px 6px;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.health-subtab-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-weight: 700;
+}
+
+.health-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.session-watch-badge {
+  margin-top: 6px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-hist);
+  border: 1px solid var(--bg-forest);
+  border-radius: 10px;
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--accent-green);
+}
+

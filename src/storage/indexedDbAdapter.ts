@@ -74,6 +74,16 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
           sessionStore.createIndex('profileId', 'profileId', { unique: false });
           sessionStore.createIndex('startedAt', 'startedAt', { unique: false });
         }
+        if (!db.objectStoreNames.contains('watchWorkouts')) {
+          const watchStore = db.createObjectStore('watchWorkouts', { keyPath: 'id' });
+          watchStore.createIndex('profileId', 'profileId', { unique: false });
+          watchStore.createIndex('startedAt', 'startedAt', { unique: false });
+        }
+        if (!db.objectStoreNames.contains('dailyHealth')) {
+          const healthStore = db.createObjectStore('dailyHealth', { keyPath: 'id' });
+          healthStore.createIndex('profileId', 'profileId', { unique: false });
+          healthStore.createIndex('date', 'date', { unique: false });
+        }
       };
 
       request.onsuccess = () => resolve(request.result);
@@ -155,7 +165,7 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
   async replaceAll(snapshot: AppDatabaseSnapshot): Promise<void> {
     const db = await this.openDb();
     const tx = db.transaction(
-      ['profiles', 'exercises', 'routines', 'sessions', META_STORE],
+      ['profiles', 'exercises', 'routines', 'sessions', 'watchWorkouts', 'dailyHealth', META_STORE],
       'readwrite',
     );
 
@@ -163,17 +173,23 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
     const exercisesStore = tx.objectStore('exercises');
     const routinesStore = tx.objectStore('routines');
     const sessionsStore = tx.objectStore('sessions');
+    const watchStore = tx.objectStore('watchWorkouts');
+    const healthStore = tx.objectStore('dailyHealth');
     const metaStore = tx.objectStore(META_STORE);
 
     profilesStore.clear();
     exercisesStore.clear();
     routinesStore.clear();
     sessionsStore.clear();
+    watchStore.clear();
+    healthStore.clear();
 
     for (const p of snapshot.profiles) profilesStore.put(p);
     for (const e of snapshot.exercises) exercisesStore.put(e);
     for (const r of snapshot.routines) routinesStore.put(r);
     for (const s of snapshot.sessions) sessionsStore.put(s);
+    for (const w of snapshot.watchWorkouts ?? []) watchStore.put(w);
+    for (const h of snapshot.dailyHealth ?? []) healthStore.put(h);
 
     metaStore.put({ key: 'schemaVersion', value: snapshot.schemaVersion });
     metaStore.put({ key: 'activeProfileId', value: snapshot.activeProfileId });

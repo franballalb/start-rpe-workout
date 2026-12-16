@@ -21,6 +21,8 @@ export class MemoryStorageAdapter implements StorageAdapter {
     exercises: new Map(),
     routines: new Map(),
     sessions: new Map(),
+    watchWorkouts: new Map(),
+    dailyHealth: new Map(),
   };
 
   private readonly meta = new Map<string, unknown>();
@@ -69,11 +71,15 @@ export class MemoryStorageAdapter implements StorageAdapter {
     this.stores.exercises.clear();
     this.stores.routines.clear();
     this.stores.sessions.clear();
+    this.stores.watchWorkouts.clear();
+    this.stores.dailyHealth.clear();
 
     for (const p of snapshot.profiles) this.stores.profiles.set(p.id, clone(p));
     for (const e of snapshot.exercises) this.stores.exercises.set(e.id, clone(e));
     for (const r of snapshot.routines) this.stores.routines.set(r.id, clone(r));
     for (const s of snapshot.sessions) this.stores.sessions.set(s.id, clone(s));
+    for (const w of snapshot.watchWorkouts ?? []) this.stores.watchWorkouts.set(w.id, clone(w));
+    for (const h of snapshot.dailyHealth ?? []) this.stores.dailyHealth.set(h.id, clone(h));
 
     this.meta.set('schemaVersion', snapshot.schemaVersion);
     this.meta.set('activeProfileId', snapshot.activeProfileId);

@@ -7,6 +7,8 @@ import {
 } from './data/seedProfiles.ts';
 import { calculateBackoffWeight } from './domain/rpe.ts';
 import type {
+  AppleWatchWorkout,
+  DailyHealthEntry,
   Equipment,
   Exercise,
   MuscleGroup,
@@ -21,6 +23,16 @@ import type {
   WeightUnit,
   WorkoutSession,
 } from './domain/types.ts';
+import {
+  APPLE_SHORTCUT_JSON_TEMPLATE,
+  computeHealthOverview,
+  createSampleAppleWatchPayload,
+  extractLocalDateKey,
+  formatMinutesAsHoursMinutes,
+  formatWatchActivityLabel,
+  parseAppleHealthText,
+  parseHealthUrlPayload,
+} from './engine/appleHealthImport.ts';
 import {
   BEAST_SLAYER_GUIDE_TIPS,
   GYM_BAG_ESSENTIALS,
@@ -47,7 +59,7 @@ import {
   serializeBackup,
 } from './storage/index.ts';
 
-type TabId = 'entrenar' | 'rutinas' | 'prs' | 'historial';
+type TabId = 'entrenar' | 'rutinas' | 'health' | 'prs' | 'historial';
 
 interface DraftSet {
   id: string;
@@ -142,6 +154,8 @@ export function App() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   const [routines, setRoutines] = useState<Routine[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
+  const [watchWorkouts, setWatchWorkouts] = useState<AppleWatchWorkout[]>([]);
+  const [dailyHealth, setDailyHealth] = useState<DailyHealthEntry[]>([]);
   const [prs, setPrs] = useState<PRRecord[]>([]);
   const [selectedDayId, setSelectedDayId] = useState<string>('');
   const [recommendations, setRecommendations] = useState<
@@ -169,7 +183,7 @@ export function App() {
 
   // Modals
   const [modalMode, setModalMode] = useState<
-    'none' | 'backup' | 'settings' | 'new-routine' | 'audit' | 'generate'
+    'none' | 'backup' | 'settings' | 'new-routine' | 'audit' | 'generate' | 'health-import'
   >('none');
   const [backupScope, setBackupScope] = useState<'all' | 'profile'>('all');
   const [backupText, setBackupText] = useState('');
@@ -179,6 +193,26 @@ export function App() {
   const [editProfileBw, setEditProfileBw] = useState<string>('');
   const [newRoutineName, setNewRoutineName] = useState('');
   const [newRoutineDay, setNewRoutineDay] = useState('Día 1');
+
+  // Phase 6A: HealthHub import modal state
+  const [healthModalTab, setHealthModalTab] = useState<'shortcut' | 'file' | 'manual'>('shortcut');
+  const [healthImportText, setHealthImportText] = useState('');
+  const [healthManualKind, setHealthManualKind] = useState<'sleep' | 'workout'>('sleep');
+  const [manualDate, setManualDate] = useState(() => extractLocalDateKey(new Date().toISOString()));
+  const [manualSleepHours, setManualSleepHours] = useState('7.5');
+  const [manualDeepMin, setManualDeepMin] = useState('');
+  const [manualRemMin, setManualRemMin] = useState('');
+  const [manualRestingHr, setManualRestingHr] = useState('');
+  const [manualHrv, setManualHrv] = useState('');
+  const [manualSteps, setManualSteps] = useState('');
+  const [manualWatchType, setManualWatchType] = useState('Traditional Strength Training');
+  const [manualWatchDate, setManualWatchDate] = useState(() =>
+    new Date().toISOString().slice(0, 16),
+  );
+  const [manualWatchMin, setManualWatchMin] = useState('65');
+  const [manualWatchKcal, setManualWatchKcal] = useState('');
+  const [manualWatchAvgHr, setManualWatchAvgHr] = useState('');
+  const [manualWatchMaxHr, setManualWatchMaxHr] = useState('');
 
   // Interactive "Generar Nueva Rutina" wizard state
   const [genDays, setGenDays] = useState<number>(4);
@@ -201,7 +235,7 @@ export function App() {
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast(''), 2800);
+    window.setTimeout(() => setToast(''), 3200);
   }, []);
 
   const refreshData = useCallback(async () => {
@@ -210,10 +244,12 @@ export function App() {
       repo.getActiveProfileId(),
       repo.listExercises(),
     ]);
-    const [profRoutines, profSessions, profPrs] = await Promise.all([
+    const [profRoutines, profSessions, profPrs, profWatch, profHealth] = await Promise.all([
       repo.listRoutinesByProfile(activeId),
       repo.listSessionsByProfile(activeId),
       repo.getProfilePrScoreboard(activeId),
+      repo.listWatchWorkoutsByProfile(activeId),
+      repo.listDailyHealthByProfile(activeId),
     ]);
 
     setProfiles(allProfiles);
@@ -222,6 +258,8 @@ export function App() {
     setRoutines(profRoutines);
     setSessions(profSessions);
     setPrs(profPrs);
+    setWatchWorkouts(profWatch);
+    setDailyHealth(profHealth);
 
     const activeRoutine = profRoutines.find((r) => r.active) ?? profRoutines[0];
     if (activeRoutine && activeRoutine.days.length > 0) {
@@ -234,24 +272,45 @@ export function App() {
   }, [repo]);
 
   useEffect(() => {
-    // Soporta accesos directos PWA (?tab=entrenar|rutinas|prs|historial)
+    // Soporta accesos directos PWA (?tab=entrenar|rutinas|health|prs|historial) y Atajo iPhone (?import=...)
+    let urlImportPayload: string | null = null;
     if (typeof window !== 'undefined') {
-      const paramTab = new URLSearchParams(window.location.search).get('tab');
+      const params = new URLSearchParams(window.location.search);
+      const paramTab = params.get('tab');
       if (
         paramTab === 'entrenar' ||
         paramTab === 'rutinas' ||
+        paramTab === 'health' ||
         paramTab === 'prs' ||
         paramTab === 'historial'
       ) {
         setTab(paramTab);
       }
+      urlImportPayload = params.get('import');
     }
     void (async () => {
       await repo.initialize();
+      if (urlImportPayload) {
+        try {
+          const activeId = await repo.getActiveProfileId();
+          const parsed = parseHealthUrlPayload(urlImportPayload);
+          const summary = await repo.importAppleHealthData(activeId, parsed, { autoMatch: true });
+          setTab('health');
+          notify(
+            `Apple Watch sincronizado: ${summary.workoutsAdded + summary.workoutsUpdated} entreno(s)${summary.workoutsAutoLinked > 0 ? ` (${summary.workoutsAutoLinked} vinculado)` : ''} · ${summary.dailyHealthUpserted} día(s) de salud.`,
+          );
+          if (typeof window !== 'undefined' && window.history?.replaceState) {
+            const cleanUrl = `${window.location.pathname}?tab=health`;
+            window.history.replaceState({}, '', cleanUrl);
+          }
+        } catch (err) {
+          notify(err instanceof Error ? err.message : 'Error al importar desde Atajo de iPhone.');
+        }
+      }
       await refreshData();
       setReady(true);
     })();
-  }, [repo, refreshData]);
+  }, [repo, refreshData, notify]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -540,12 +599,165 @@ export function App() {
       elapsedSeconds: stopwatchSec > 0 ? stopwatchSec : undefined,
       isDeload: sessionDeload,
     });
+    const autoLinked = await repo.autoLinkWatchWorkouts(activeProfile.id);
     setStopwatchRunning(false);
     setStopwatchSec(0);
     setSessionDeload(false);
     await refreshData();
     notify(
-      `Sesión "${activeDay.name}" guardada (${count} series${sessionDeload ? ' · Descarga' : ''}).`,
+      `Sesión "${activeDay.name}" guardada (${count} series${sessionDeload ? ' · Descarga' : ''}${autoLinked > 0 ? ' · Apple Watch vinculado' : ''}).`,
+    );
+  };
+
+  const healthOverview = useMemo(
+    () => computeHealthOverview(dailyHealth, watchWorkouts),
+    [dailyHealth, watchWorkouts],
+  );
+
+  const watchBySessionId = useMemo(() => {
+    const map = new Map<string, AppleWatchWorkout>();
+    for (const w of watchWorkouts) {
+      if (w.linkedSessionId) {
+        map.set(w.linkedSessionId, w);
+      }
+    }
+    return map;
+  }, [watchWorkouts]);
+
+  const sessionDayNameById = useMemo(() => {
+    const dayMap = new Map<string, string>();
+    for (const r of routines) {
+      for (const d of r.days) {
+        dayMap.set(d.id, d.name);
+      }
+    }
+    const map = new Map<string, string>();
+    for (const s of sessions) {
+      map.set(s.id, dayMap.get(s.routineDayId) ?? 'Sesión');
+    }
+    return map;
+  }, [routines, sessions]);
+
+  const openHealthImport = (initialTab: 'shortcut' | 'file' | 'manual' = 'shortcut') => {
+    setHealthModalTab(initialTab);
+    setModalMode('health-import');
+  };
+
+  const handleImportHealthText = async (rawText: string) => {
+    if (!activeProfile) return;
+    try {
+      const parsed = parseAppleHealthText(rawText);
+      const summary = await repo.importAppleHealthData(activeProfile.id, parsed, {
+        autoMatch: true,
+      });
+      await refreshData();
+      setHealthImportText('');
+      setModalMode('none');
+      const totalWorkouts = summary.workoutsAdded + summary.workoutsUpdated;
+      notify(
+        `Importado: ${totalWorkouts} workout(s)${summary.workoutsAutoLinked > 0 ? ` (${summary.workoutsAutoLinked} vinculado)` : ''} · ${summary.dailyHealthUpserted} día(s) de sueño/salud.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'No se pudieron importar los datos.');
+    }
+  };
+
+  const handleHealthFileUpload = async (file: File) => {
+    try {
+      const text = await file.text();
+      await handleImportHealthText(text);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al leer el archivo seleccionado.');
+    }
+  };
+
+  const handleSaveManualHealth = async () => {
+    if (!activeProfile) return;
+    if (healthManualKind === 'sleep') {
+      const sleepHoursNum = Number(manualSleepHours);
+      const deepNum = manualDeepMin.trim() ? Number(manualDeepMin) : undefined;
+      const remNum = manualRemMin.trim() ? Number(manualRemMin) : undefined;
+      const rhrNum = manualRestingHr.trim() ? Number(manualRestingHr) : undefined;
+      const hrvNum = manualHrv.trim() ? Number(manualHrv) : undefined;
+      const stepsNum = manualSteps.trim() ? Number(manualSteps) : undefined;
+
+      if (
+        (!Number.isFinite(sleepHoursNum) || sleepHoursNum <= 0) &&
+        rhrNum === undefined &&
+        hrvNum === undefined &&
+        stepsNum === undefined
+      ) {
+        notify('Ingresa al menos horas de sueño o una métrica de salud.');
+        return;
+      }
+
+      await repo.upsertDailyHealth(activeProfile.id, {
+        date: manualDate || extractLocalDateKey(new Date().toISOString()),
+        sleepDurationMinutes:
+          Number.isFinite(sleepHoursNum) && sleepHoursNum > 0
+            ? Math.round(sleepHoursNum * 60)
+            : undefined,
+        sleepDeepMinutes: deepNum !== undefined && Number.isFinite(deepNum) ? deepNum : undefined,
+        sleepRemMinutes: remNum !== undefined && Number.isFinite(remNum) ? remNum : undefined,
+        restingHeartRate: rhrNum !== undefined && Number.isFinite(rhrNum) ? rhrNum : undefined,
+        hrvMs: hrvNum !== undefined && Number.isFinite(hrvNum) ? hrvNum : undefined,
+        steps: stepsNum !== undefined && Number.isFinite(stepsNum) ? stepsNum : undefined,
+        sourceName: 'Manual',
+      });
+      await refreshData();
+      setModalMode('none');
+      notify('Registro de sueño y salud guardado.');
+      return;
+    }
+
+    const durationMin = Number(manualWatchMin);
+    if (!Number.isFinite(durationMin) || durationMin <= 0) {
+      notify('Indica la duración en minutos del entrenamiento.');
+      return;
+    }
+    const startedIso = new Date(manualWatchDate).toISOString();
+    const kcalNum = manualWatchKcal.trim() ? Number(manualWatchKcal) : undefined;
+    const avgHrNum = manualWatchAvgHr.trim() ? Number(manualWatchAvgHr) : undefined;
+    const maxHrNum = manualWatchMaxHr.trim() ? Number(manualWatchMaxHr) : undefined;
+
+    const res = await repo.upsertWatchWorkout(
+      activeProfile.id,
+      {
+        externalId: `manual:${manualWatchType}:${startedIso.slice(0, 16)}:${Math.round(durationMin)}m`,
+        activityType: manualWatchType,
+        startedAt: startedIso,
+        durationSeconds: Math.round(durationMin * 60),
+        activeCalories: kcalNum !== undefined && Number.isFinite(kcalNum) ? kcalNum : undefined,
+        avgHeartRate: avgHrNum !== undefined && Number.isFinite(avgHrNum) ? avgHrNum : undefined,
+        maxHeartRate: maxHrNum !== undefined && Number.isFinite(maxHrNum) ? maxHrNum : undefined,
+        sourceName: 'Manual / Apple Watch',
+      },
+      { autoMatch: true },
+    );
+    await refreshData();
+    setModalMode('none');
+    notify(
+      res.matchedSessionId
+        ? 'Workout Apple Watch guardado y vinculado automáticamente.'
+        : 'Workout Apple Watch guardado en HealthHub.',
+    );
+  };
+
+  const handleLinkWatchWorkout = async (watchId: string, sessionId: string | null) => {
+    if (!activeProfile) return;
+    await repo.linkWatchWorkoutToSession(activeProfile.id, watchId, sessionId);
+    await refreshData();
+    notify(sessionId ? 'Apple Watch vinculado a la sesión.' : 'Vínculo eliminado.');
+  };
+
+  const handleAutoLinkAllWatch = async () => {
+    if (!activeProfile) return;
+    const linked = await repo.autoLinkWatchWorkouts(activeProfile.id);
+    await refreshData();
+    notify(
+      linked > 0
+        ? `Se vincularon ${linked} entrenamiento(s) del Apple Watch.`
+        : 'No se encontraron nuevas sesiones coincidentes por fecha/hora.',
     );
   };
 
@@ -1507,30 +1719,303 @@ export function App() {
           </section>
         )}
 
-        {tab === 'historial' && (
-          <section className="view-panel" aria-label="Historial">
+        {tab === 'health' && (
+          <section className="view-panel" aria-label="HealthHub">
             <div className="day-header">
               <div>
-                <h1 className="day-title">Historial y progreso</h1>
+                <h1 className="day-title">HealthHub</h1>
                 <p className="day-sub">
-                  {activeProfile.name} · {sessions.length} sesiones guardadas
+                  <span className="status-dot" />
+                  Apple Watch · Sueño · {activeProfile.name}
                 </p>
               </div>
+              <button
+                type="button"
+                className="day-link-btn"
+                onClick={() => openHealthImport('shortcut')}
+              >
+                + Importar Watch
+              </button>
             </div>
+
+            <div className={`health-status-strip status-${healthOverview.sleepStatus}`}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span className="health-status-dot" />
+                <div>
+                  <div className="pr-name" style={{ fontSize: 13 }}>
+                    {healthOverview.sleepHeadline}
+                  </div>
+                  <div className="pr-meta">
+                    Fase 6A activa · Próximo: Dieta PDF (6B) y Coach integrado (6C)
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="health-metric-grid">
+              <div className="health-metric-card">
+                <span className="health-metric-label">Sueño (último / 7d)</span>
+                <span className="health-metric-value accent-green">
+                  {formatMinutesAsHoursMinutes(
+                    healthOverview.latestHealth?.sleepDurationMinutes ??
+                      healthOverview.avgSleepMinutes7d,
+                  )}
+                </span>
+                <span className="health-metric-sub">
+                  {healthOverview.latestHealth?.sleepDeepMinutes ||
+                  healthOverview.latestHealth?.sleepRemMinutes
+                    ? `Profundo ${healthOverview.latestHealth?.sleepDeepMinutes ?? 0}m · REM ${healthOverview.latestHealth?.sleepRemMinutes ?? 0}m`
+                    : healthOverview.avgSleepMinutes7d !== null
+                      ? `Prom. 7d: ${formatMinutesAsHoursMinutes(healthOverview.avgSleepMinutes7d)}`
+                      : 'Sin registro de sueño'}
+                </span>
+              </div>
+
+              <div className="health-metric-card">
+                <span className="health-metric-label">FC Reposo / HRV</span>
+                <span className="health-metric-value">
+                  {healthOverview.latestHealth?.restingHeartRate ??
+                    healthOverview.avgRestingHr7d ??
+                    '—'}
+                  {healthOverview.latestHealth?.restingHeartRate ||
+                  healthOverview.avgRestingHr7d
+                    ? ' bpm'
+                    : ''}
+                </span>
+                <span className="health-metric-sub">
+                  HRV:{' '}
+                  {healthOverview.latestHealth?.hrvMs ?? healthOverview.avgHrvMs7d ?? '—'}
+                  {healthOverview.latestHealth?.hrvMs || healthOverview.avgHrvMs7d ? ' ms' : ''}
+                </span>
+              </div>
+
+              <div className="health-metric-card">
+                <span className="health-metric-label">Apple Watch</span>
+                <span className="health-metric-value">
+                  {healthOverview.linkedWorkoutsCount}/{healthOverview.totalWatchWorkouts}
+                </span>
+                <span className="health-metric-sub">
+                  vinculados · {healthOverview.recentActiveCalories7d} kcal (7d)
+                </span>
+              </div>
+
+              <div className="health-metric-card">
+                <span className="health-metric-label">Pasos (último / 7d)</span>
+                <span className="health-metric-value">
+                  {healthOverview.latestHealth?.steps !== undefined
+                    ? healthOverview.latestHealth.steps.toLocaleString('es-MX')
+                    : healthOverview.avgSteps7d !== null
+                      ? healthOverview.avgSteps7d.toLocaleString('es-MX')
+                      : '—'}
+                </span>
+                <span className="health-metric-sub">
+                  {healthOverview.latestHealth?.date
+                    ? `Día ${healthOverview.latestHealth.date}`
+                    : 'Pendiente de sincronizar'}
+                </span>
+              </div>
+            </div>
+
             <div className="list-card">
-              {sessions.length === 0 ? (
-                <p className="pr-meta">Todavía no hay sesiones guardadas para este perfil.</p>
+              <div className="card-top-row" style={{ marginBottom: 6 }}>
+                <h2 className="card-title-sm">Workouts Apple Watch</h2>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  {healthOverview.unlinkedWorkoutsCount > 0 && sessions.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      style={{ padding: '4px 9px', fontSize: 11 }}
+                      onClick={() => void handleAutoLinkAllWatch()}
+                    >
+                      Auto-vincular
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-chip"
+                    style={{ padding: '4px 9px', fontSize: 11 }}
+                    onClick={() => openHealthImport('shortcut')}
+                  >
+                    + Sincronizar
+                  </button>
+                </div>
+              </div>
+
+              {watchWorkouts.length === 0 ? (
+                <div className="guide-block">
+                  <h4>Conecta tu Apple Watch en 1 toque</h4>
+                  <p>
+                    Usa un Atajo de iPhone, sube un archivo de Health Auto Export (`.json`/`.csv`) o
+                    `export.xml` de Apple Salud. Cada entrenamiento se vincula automáticamente con
+                    tu sesión de START RPE del mismo día.
+                  </p>
+                  <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+                    <button
+                      type="button"
+                      className="btn-primary-green"
+                      style={{ padding: '8px 12px', fontSize: 12 }}
+                      onClick={() => openHealthImport('shortcut')}
+                    >
+                      Configurar Atajo / Importar
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-chip"
+                      style={{ padding: '8px 12px', fontSize: 12 }}
+                      onClick={() => {
+                        setHealthManualKind('workout');
+                        openHealthImport('manual');
+                      }}
+                    >
+                      Manual
+                    </button>
+                  </div>
+                </div>
               ) : (
-                sessions.map((s) => (
-                  <div key={s.id} className="routine-item">
+                watchWorkouts.map((w) => {
+                  const linkedSession = w.linkedSessionId
+                    ? sessions.find((s) => s.id === w.linkedSessionId)
+                    : undefined;
+                  const durationMin = Math.max(1, Math.round(w.durationSeconds / 60));
+
+                  return (
+                    <div key={w.id} className="watch-workout-row">
+                      <div className="watch-workout-top">
+                        <div>
+                          <div className="pr-name">{formatWatchActivityLabel(w.activityType)}</div>
+                          <div className="pr-meta">
+                            {formatDate(w.startedAt)} ·{' '}
+                            {new Date(w.startedAt).toLocaleTimeString('es-MX', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                            {w.sourceName ? ` · ${w.sourceName}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="del-btn"
+                          onClick={() =>
+                            void (async () => {
+                              await repo.deleteWatchWorkout(w.id);
+                              await refreshData();
+                            })()
+                          }
+                        >
+                          ×
+                        </button>
+                      </div>
+
+                      <div className="watch-telemetry-chips">
+                        <span className="watch-chip">{durationMin} min</span>
+                        {w.activeCalories !== undefined && (
+                          <span className="watch-chip">{w.activeCalories} kcal</span>
+                        )}
+                        {(w.avgHeartRate !== undefined || w.maxHeartRate !== undefined) && (
+                          <span className="watch-chip hr">
+                            ♥ {w.avgHeartRate ?? '—'} avg
+                            {w.maxHeartRate !== undefined ? ` · ${w.maxHeartRate} max` : ''} bpm
+                          </span>
+                        )}
+                        {w.distanceKm !== undefined && w.distanceKm > 0 && (
+                          <span className="watch-chip">{w.distanceKm} km</span>
+                        )}
+                      </div>
+
+                      <div className="watch-link-bar">
+                        {linkedSession ? (
+                          <>
+                            <span className="watch-linked-pill">
+                              ✓ {sessionDayNameById.get(linkedSession.id) ?? 'Sesión'} ·{' '}
+                              {formatDate(linkedSession.startedAt)}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn-chip"
+                              style={{ padding: '4px 8px', fontSize: 10 }}
+                              onClick={() => void handleLinkWatchWorkout(w.id, null)}
+                            >
+                              Desvincular
+                            </button>
+                          </>
+                        ) : (
+                          <select
+                            className="watch-link-select"
+                            aria-label="Vincular con sesión de entrenamiento"
+                            value=""
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              if (nextId) {
+                                void handleLinkWatchWorkout(w.id, nextId);
+                              }
+                            }}
+                          >
+                            <option value="">
+                              {sessions.length > 0
+                                ? 'Vincular con una sesión de START RPE...'
+                                : 'Guarda una sesión para vincular este workout'}
+                            </option>
+                            {sessions.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {sessionDayNameById.get(s.id) ?? 'Sesión'} · {formatDate(s.startedAt)}{' '}
+                                ({s.sets.length} series)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="list-card">
+              <div className="card-top-row" style={{ marginBottom: 6 }}>
+                <h2 className="card-title-sm">Sueño y biometría diaria</h2>
+                <button
+                  type="button"
+                  className="btn-chip"
+                  style={{ padding: '4px 9px', fontSize: 11 }}
+                  onClick={() => {
+                    setHealthManualKind('sleep');
+                    openHealthImport('manual');
+                  }}
+                >
+                  + Registrar hoy
+                </button>
+              </div>
+
+              {dailyHealth.length === 0 ? (
+                <p className="pr-meta">
+                  Aún no hay registros de sueño para {activeProfile.name}. Importa desde tu Atajo
+                  de iPhone o registra tu descanso manualmente.
+                </p>
+              ) : (
+                dailyHealth.slice(0, 14).map((entry) => (
+                  <div key={entry.id} className="routine-item">
                     <div>
                       <div className="pr-name">
-                        {formatDate(s.startedAt)}
-                        {s.isDeload ? ' · Descarga -10%' : ''}
+                        {entry.date} · Sueño {formatMinutesAsHoursMinutes(entry.sleepDurationMinutes)}
                       </div>
                       <div className="pr-meta">
-                        {s.sets.length} series · {s.unit}
-                        {s.elapsedSeconds ? ` · Duración ${formatTime(s.elapsedSeconds)}` : ''}
+                        {[
+                          entry.sleepDeepMinutes !== undefined
+                            ? `Profundo ${entry.sleepDeepMinutes}m`
+                            : null,
+                          entry.sleepRemMinutes !== undefined
+                            ? `REM ${entry.sleepRemMinutes}m`
+                            : null,
+                          entry.restingHeartRate !== undefined
+                            ? `FC rep. ${entry.restingHeartRate} bpm`
+                            : null,
+                          entry.hrvMs !== undefined ? `HRV ${entry.hrvMs} ms` : null,
+                          entry.steps !== undefined
+                            ? `${entry.steps.toLocaleString('es-MX')} pasos`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || entry.sourceName || 'Apple Watch'}
                       </div>
                     </div>
                     <button
@@ -1538,7 +2023,7 @@ export function App() {
                       className="del-btn"
                       onClick={() =>
                         void (async () => {
-                          await repo.deleteSession(s.id);
+                          await repo.deleteDailyHealth(entry.id);
                           await refreshData();
                         })()
                       }
@@ -1551,6 +2036,90 @@ export function App() {
             </div>
           </section>
         )}
+
+        {tab === 'historial' && (
+          <section className="view-panel" aria-label="Historial">
+            <div className="day-header">
+              <div>
+                <h1 className="day-title">Historial y progreso</h1>
+                <p className="day-sub">
+                  {activeProfile.name} · {sessions.length} sesiones guardadas
+                </p>
+              </div>
+              {healthOverview.unlinkedWorkoutsCount > 0 && (
+                <button
+                  type="button"
+                  className="day-link-btn"
+                  onClick={() => void handleAutoLinkAllWatch()}
+                >
+                  ⌚ Auto-vincular ({healthOverview.unlinkedWorkoutsCount})
+                </button>
+              )}
+            </div>
+            <div className="list-card">
+              {sessions.length === 0 ? (
+                <p className="pr-meta">Todavía no hay sesiones guardadas para este perfil.</p>
+              ) : (
+                sessions.map((s) => {
+                  const linkedWatch = watchBySessionId.get(s.id);
+                  return (
+                    <div key={s.id} className="routine-item">
+                      <div>
+                        <div className="pr-name">
+                          {sessionDayNameById.get(s.id) ?? 'Sesión'} · {formatDate(s.startedAt)}
+                          {s.isDeload ? ' · Descarga -10%' : ''}
+                        </div>
+                        <div className="pr-meta">
+                          {s.sets.length} series · {s.unit}
+                          {s.elapsedSeconds ? ` · Duración ${formatTime(s.elapsedSeconds)}` : ''}
+                        </div>
+                        {linkedWatch ? (
+                          <div className="session-watch-badge">
+                            <span>⌚ {formatWatchActivityLabel(linkedWatch.activityType)}</span>
+                            <span>{Math.max(1, Math.round(linkedWatch.durationSeconds / 60))}m</span>
+                            {linkedWatch.activeCalories !== undefined && (
+                              <span>{linkedWatch.activeCalories} kcal</span>
+                            )}
+                            {linkedWatch.avgHeartRate !== undefined && (
+                              <span>
+                                ♥ {linkedWatch.avgHeartRate}
+                                {linkedWatch.maxHeartRate !== undefined
+                                  ? `/${linkedWatch.maxHeartRate}`
+                                  : ''}{' '}
+                                bpm
+                              </span>
+                            )}
+                          </div>
+                        ) : healthOverview.unlinkedWorkoutsCount > 0 ? (
+                          <button
+                            type="button"
+                            className="btn-chip"
+                            style={{ marginTop: 6, padding: '3px 8px', fontSize: 10 }}
+                            onClick={() => setTab('health')}
+                          >
+                            ⌚ Vincular Apple Watch
+                          </button>
+                        ) : null}
+                      </div>
+                      <button
+                        type="button"
+                        className="del-btn"
+                        onClick={() =>
+                          void (async () => {
+                            await repo.deleteSession(s.id);
+                            await refreshData();
+                          })()
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        )}
       </main>
 
       <nav className="tab-bar-wrap" aria-label="Navegación principal">
@@ -1559,6 +2128,7 @@ export function App() {
             [
               ['entrenar', 'Entrenar'],
               ['rutinas', 'Rutinas'],
+              ['health', 'Health'],
               ['prs', 'PRs'],
               ['historial', 'Historial'],
             ] as const
@@ -1588,7 +2158,9 @@ export function App() {
                       ? 'Auditoría y Guía Beast Slayer'
                       : modalMode === 'generate'
                         ? 'Generar Nueva Rutina'
-                        : 'Nueva rutina'}
+                        : modalMode === 'health-import'
+                          ? 'Importar Apple Watch y Sueño'
+                          : 'Nueva rutina'}
               </h3>
               <button
                 type="button"
@@ -1598,6 +2170,317 @@ export function App() {
                 ×
               </button>
             </div>
+
+            {modalMode === 'health-import' && (
+              <>
+                <div className="health-subtabs">
+                  {(
+                    [
+                      ['shortcut', 'Atajo iPhone'],
+                      ['file', 'Archivo'],
+                      ['manual', 'Manual'],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`health-subtab-btn ${healthModalTab === id ? 'active' : ''}`}
+                      onClick={() => setHealthModalTab(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {healthModalTab === 'shortcut' && (
+                  <>
+                    <div className="guide-block">
+                      <h4>Sincronización en 1 toque con Apple Shortcuts</h4>
+                      <p>
+                        1. Abre <strong>Atajos (Shortcuts)</strong> en tu iPhone y crea un atajo que
+                        lea de <strong>Salud</strong> tu último entrenamiento, sueño, FC en reposo y
+                        HRV.
+                      </p>
+                      <p>
+                        2. Arma un texto JSON con esa información, codifícalo con{' '}
+                        <strong>Codificar URL</strong> y usa <strong>Abrir URL</strong> hacia:
+                      </p>
+                      <div className="health-code-box">
+                        {`${typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : 'https://franballalb.github.io/start-rpe-workout/'}?tab=health&import=<JSON_URL_ENCODED>`}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          style={{ padding: '5px 10px', fontSize: 11 }}
+                          onClick={() => {
+                            const baseUrl = `${window.location.origin}${window.location.pathname}?tab=health&import=`;
+                            void navigator.clipboard?.writeText(baseUrl);
+                            notify('URL base del Atajo copiada.');
+                          }}
+                        >
+                          Copiar URL base
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          style={{ padding: '5px 10px', fontSize: 11 }}
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(APPLE_SHORTCUT_JSON_TEMPLATE);
+                            notify('Plantilla JSON copiada.');
+                          }}
+                        >
+                          Copiar plantilla JSON
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          style={{ padding: '5px 10px', fontSize: 11 }}
+                          onClick={() => setHealthImportText(createSampleAppleWatchPayload())}
+                        >
+                          Cargar ejemplo hoy
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="field-group" style={{ marginTop: 10 }}>
+                      <label className="field-label">
+                        O pega aquí el JSON / CSV de tu Apple Watch
+                      </label>
+                      <textarea
+                        className="backup-textarea"
+                        rows={6}
+                        placeholder="Pega JSON del Atajo, Health Auto Export o CSV..."
+                        value={healthImportText}
+                        onChange={(e) => setHealthImportText(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="modal-actions">
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        onClick={() => void handleImportHealthText(healthImportText)}
+                      >
+                        Importar y vincular
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {healthModalTab === 'file' && (
+                  <>
+                    <div className="guide-block">
+                      <h4>Formatos compatibles</h4>
+                      <p>
+                        • <strong>JSON</strong> de Apple Shortcuts o <em>Health Auto Export</em>{' '}
+                        (workouts + sueño + HRV + FC reposo + pasos).
+                      </p>
+                      <p>
+                        • <strong>CSV</strong> de entrenamientos o métricas diarias de sueño/salud.
+                      </p>
+                      <p>
+                        • <strong>XML</strong> de Apple Salud (<code>export.xml</code>, filtra los
+                        últimos 90 días localmente sin subir nada a servidores).
+                      </p>
+                    </div>
+                    <div className="field-group" style={{ marginTop: 12 }}>
+                      <label className="field-label">Selecciona tu archivo</label>
+                      <input
+                        type="file"
+                        accept=".json,.csv,.xml,application/json,text/csv,text/xml"
+                        className="field-input"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            void handleHealthFileUpload(file);
+                          }
+                        }}
+                      />
+                    </div>
+                  </>
+                )}
+
+                {healthModalTab === 'manual' && (
+                  <>
+                    <div className="wizard-chips" style={{ marginBottom: 10 }}>
+                      <button
+                        type="button"
+                        className={`wizard-chip ${healthManualKind === 'sleep' ? 'selected' : ''}`}
+                        onClick={() => setHealthManualKind('sleep')}
+                      >
+                        Sueño y Biometría
+                      </button>
+                      <button
+                        type="button"
+                        className={`wizard-chip ${healthManualKind === 'workout' ? 'selected' : ''}`}
+                        onClick={() => setHealthManualKind('workout')}
+                      >
+                        Workout Apple Watch
+                      </button>
+                    </div>
+
+                    {healthManualKind === 'sleep' ? (
+                      <>
+                        <div className="health-form-grid">
+                          <div className="field-group">
+                            <label className="field-label">Fecha</label>
+                            <input
+                              type="date"
+                              className="field-input"
+                              value={manualDate}
+                              onChange={(e) => setManualDate(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">Horas dormidas</label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              className="field-input"
+                              placeholder="7.5"
+                              value={manualSleepHours}
+                              onChange={(e) => setManualSleepHours(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">Profundo (min)</label>
+                            <input
+                              type="number"
+                              className="field-input"
+                              placeholder="Opcional"
+                              value={manualDeepMin}
+                              onChange={(e) => setManualDeepMin(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">REM (min)</label>
+                            <input
+                              type="number"
+                              className="field-input"
+                              placeholder="Opcional"
+                              value={manualRemMin}
+                              onChange={(e) => setManualRemMin(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">FC reposo (bpm)</label>
+                            <input
+                              type="number"
+                              className="field-input"
+                              placeholder="54"
+                              value={manualRestingHr}
+                              onChange={(e) => setManualRestingHr(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">HRV (ms)</label>
+                            <input
+                              type="number"
+                              className="field-input"
+                              placeholder="65"
+                              value={manualHrv}
+                              onChange={(e) => setManualHrv(e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="field-group" style={{ marginTop: 8 }}>
+                          <label className="field-label">Pasos del día</label>
+                          <input
+                            type="number"
+                            className="field-input"
+                            placeholder="9000"
+                            value={manualSteps}
+                            onChange={(e) => setManualSteps(e.target.value)}
+                          />
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="field-group">
+                          <label className="field-label">Tipo de entrenamiento</label>
+                          <select
+                            className="field-input"
+                            value={manualWatchType}
+                            onChange={(e) => setManualWatchType(e.target.value)}
+                          >
+                            <option value="Traditional Strength Training">
+                              Entrenamiento de fuerza
+                            </option>
+                            <option value="Functional Strength Training">Fuerza funcional</option>
+                            <option value="HIIT">HIIT / Intervalos</option>
+                            <option value="Walking">Caminata (Zona 2)</option>
+                            <option value="Running">Carrera</option>
+                            <option value="Indoor Cycling">Bici estática</option>
+                            <option value="Stair Climbing">Escaladora</option>
+                            <option value="Core Training">Core / Abdomen</option>
+                          </select>
+                        </div>
+                        <div className="health-form-grid" style={{ marginTop: 8 }}>
+                          <div className="field-group">
+                            <label className="field-label">Fecha y hora</label>
+                            <input
+                              type="datetime-local"
+                              className="field-input"
+                              value={manualWatchDate}
+                              onChange={(e) => setManualWatchDate(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">Duración (min)</label>
+                            <input
+                              type="number"
+                              className="field-input"
+                              value={manualWatchMin}
+                              onChange={(e) => setManualWatchMin(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">Kcal activas</label>
+                            <input
+                              type="number"
+                              className="field-input"
+                              placeholder="420"
+                              value={manualWatchKcal}
+                              onChange={(e) => setManualWatchKcal(e.target.value)}
+                            />
+                          </div>
+                          <div className="field-group">
+                            <label className="field-label">FC prom / máx</label>
+                            <div style={{ display: 'flex', gap: 6 }}>
+                              <input
+                                type="number"
+                                className="field-input"
+                                placeholder="132"
+                                value={manualWatchAvgHr}
+                                onChange={(e) => setManualWatchAvgHr(e.target.value)}
+                              />
+                              <input
+                                type="number"
+                                className="field-input"
+                                placeholder="168"
+                                value={manualWatchMaxHr}
+                                onChange={(e) => setManualWatchMaxHr(e.target.value)}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </>
+                    )}
+
+                    <div className="modal-actions">
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        onClick={() => void handleSaveManualHealth()}
+                      >
+                        Guardar registro
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
 
             {modalMode === 'generate' && (
               <>

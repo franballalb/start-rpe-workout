@@ -1,5 +1,12 @@
 import { BASE_EXERCISE_CATALOG } from '../data/exerciseCatalog.ts';
-import type { Exercise, Profile, Routine, WorkoutSession } from '../domain/types.ts';
+import type {
+  AppleWatchWorkout,
+  DailyHealthEntry,
+  Exercise,
+  Profile,
+  Routine,
+  WorkoutSession,
+} from '../domain/types.ts';
 import {
   BACKUP_FORMAT_ID,
   DB_SCHEMA_VERSION,
@@ -16,8 +23,8 @@ export interface ImportBackupOptions {
   /** Por defecto: 'replace' si scope === 'all', o 'merge' si scope === 'profile'. */
   mode?: ImportMode;
   /**
-   * En modo 'merge', si es true (default) reemplaza las rutinas y sesiones de los perfiles
-   * incluidos en el respaldo sin tocar los demás perfiles.
+   * En modo 'merge', si es true (default) reemplaza las rutinas, sesiones y registros de salud
+   * de los perfiles incluidos en el respaldo sin tocar los demás perfiles.
    */
   replaceProfileData?: boolean;
 }
@@ -29,6 +36,8 @@ export interface ImportBackupSummary {
   routinesImported: number;
   sessionsImported: number;
   exercisesImported: number;
+  watchWorkoutsImported: number;
+  dailyHealthImported: number;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -74,9 +83,12 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
     errors.push(`Formato no reconocido: se esperaba "${BACKUP_FORMAT_ID}".`);
   }
 
-  if (typeof parsed.schemaVersion !== 'number' || parsed.schemaVersion !== DB_SCHEMA_VERSION) {
+  if (
+    typeof parsed.schemaVersion !== 'number' ||
+    (parsed.schemaVersion !== 1 && parsed.schemaVersion !== DB_SCHEMA_VERSION)
+  ) {
     errors.push(
-      `Versión de esquema incompatible: se esperaba ${DB_SCHEMA_VERSION}, se recibió ${String(parsed.schemaVersion)}.`,
+      `Versión de esquema incompatible: se esperaba 1 o ${DB_SCHEMA_VERSION}, se recibió ${String(parsed.schemaVersion)}.`,
     );
   }
 
@@ -89,7 +101,7 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
     return { ok: false, errors };
   }
 
-  const { profiles, exercises, routines, sessions } = parsed.data;
+  const { profiles, exercises, routines, sessions, watchWorkouts, dailyHealth } = parsed.data;
   if (!Array.isArray(profiles) || profiles.length === 0) {
     errors.push('"data.profiles" debe contener al menos un perfil.');
   }
@@ -102,6 +114,12 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
   if (!Array.isArray(sessions)) {
     errors.push('"data.sessions" debe ser una lista.');
   }
+  if (watchWorkouts !== undefined && !Array.isArray(watchWorkouts)) {
+    errors.push('"data.watchWorkouts" debe ser una lista si se incluye.');
+  }
+  if (dailyHealth !== undefined && !Array.isArray(dailyHealth)) {
+    errors.push('"data.dailyHealth" debe ser una lista si se incluye.');
+  }
 
   if (errors.length > 0) {
     return { ok: false, errors };
@@ -111,6 +129,12 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
   checkUniqueIds(exercises as unknown[], 'exercises', errors);
   checkUniqueIds(routines as unknown[], 'routines', errors);
   checkUniqueIds(sessions as unknown[], 'sessions', errors);
+  if (Array.isArray(watchWorkouts)) {
+    checkUniqueIds(watchWorkouts as unknown[], 'watchWorkouts', errors);
+  }
+  if (Array.isArray(dailyHealth)) {
+    checkUniqueIds(dailyHealth as unknown[], 'dailyHealth', errors);
+  }
 
   for (const rawProfile of profiles as unknown[]) {
     if (!isObject(rawProfile)) continue;
@@ -152,6 +176,28 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
     }
   }
 
+  if (Array.isArray(watchWorkouts)) {
+    for (const rawWatch of watchWorkouts as unknown[]) {
+      if (!isObject(rawWatch)) continue;
+      if (!isNonEmptyString(rawWatch.profileId) || !profileIds.has(rawWatch.profileId)) {
+        errors.push(
+          `Workout Apple Watch "${String(rawWatch.id)}" referencia un profileId inexistente: "${String(rawWatch.profileId)}".`,
+        );
+      }
+    }
+  }
+
+  if (Array.isArray(dailyHealth)) {
+    for (const rawHealth of dailyHealth as unknown[]) {
+      if (!isObject(rawHealth)) continue;
+      if (!isNonEmptyString(rawHealth.profileId) || !profileIds.has(rawHealth.profileId)) {
+        errors.push(
+          `Registro de salud "${String(rawHealth.id)}" referencia un profileId inexistente: "${String(rawHealth.profileId)}".`,
+        );
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -175,6 +221,8 @@ export async function exportAllBackup(
       exercises: snapshot.exercises,
       routines: snapshot.routines,
       sessions: snapshot.sessions,
+      watchWorkouts: snapshot.watchWorkouts ?? [],
+      dailyHealth: snapshot.dailyHealth ?? [],
     },
   };
 }
@@ -189,9 +237,11 @@ export async function exportProfileBackup(
     throw new Error(`No se puede exportar: el perfil "${profileId}" no existe.`);
   }
 
-  const [routines, sessions, allExercises] = await Promise.all([
+  const [routines, sessions, watchWorkouts, dailyHealth, allExercises] = await Promise.all([
     repo.listRoutinesByProfile(profileId),
     repo.listSessionsByProfile(profileId),
+    repo.listWatchWorkoutsByProfile(profileId),
+    repo.listDailyHealthByProfile(profileId),
     repo.listExercises(),
   ]);
 
@@ -224,6 +274,8 @@ export async function exportProfileBackup(
       exercises,
       routines,
       sessions,
+      watchWorkouts,
+      dailyHealth,
     },
   };
 }
@@ -255,6 +307,8 @@ export async function importBackup(
 
   const { payload } = validation;
   const mode: ImportMode = options?.mode ?? (payload.scope === 'all' ? 'replace' : 'merge');
+  const incomingWatchWorkouts: AppleWatchWorkout[] = payload.data.watchWorkouts ?? [];
+  const incomingDailyHealth: DailyHealthEntry[] = payload.data.dailyHealth ?? [];
 
   if (mode === 'replace') {
     const mergedExercises = mergeExercisesWithCatalog([], payload.data.exercises);
@@ -271,6 +325,8 @@ export async function importBackup(
       exercises: mergedExercises,
       routines: payload.data.routines,
       sessions: payload.data.sessions,
+      watchWorkouts: incomingWatchWorkouts,
+      dailyHealth: incomingDailyHealth,
     });
 
     return {
@@ -280,6 +336,8 @@ export async function importBackup(
       routinesImported: payload.data.routines.length,
       sessionsImported: payload.data.sessions.length,
       exercisesImported: payload.data.exercises.length,
+      watchWorkoutsImported: incomingWatchWorkouts.length,
+      dailyHealthImported: incomingDailyHealth.length,
     };
   }
 
@@ -309,6 +367,24 @@ export async function importBackup(
     sessionMap.set(s.id, s);
   }
 
+  const currentWatch = current.watchWorkouts ?? [];
+  const keptWatch: AppleWatchWorkout[] = replaceProfileData
+    ? currentWatch.filter((w) => !importedProfileIds.has(w.profileId))
+    : [...currentWatch];
+  const watchMap = new Map<string, AppleWatchWorkout>(keptWatch.map((w) => [w.id, w]));
+  for (const w of incomingWatchWorkouts) {
+    watchMap.set(w.id, w);
+  }
+
+  const currentHealth = current.dailyHealth ?? [];
+  const keptHealth: DailyHealthEntry[] = replaceProfileData
+    ? currentHealth.filter((h) => !importedProfileIds.has(h.profileId))
+    : [...currentHealth];
+  const healthMap = new Map<string, DailyHealthEntry>(keptHealth.map((h) => [h.id, h]));
+  for (const h of incomingDailyHealth) {
+    healthMap.set(h.id, h);
+  }
+
   const mergedExercises = mergeExercisesWithCatalog(current.exercises, payload.data.exercises);
   const nextProfiles = Array.from(profileMap.values());
   const activeProfileId = nextProfiles.some((p) => p.id === current.activeProfileId)
@@ -322,6 +398,8 @@ export async function importBackup(
     exercises: mergedExercises,
     routines: Array.from(routineMap.values()),
     sessions: Array.from(sessionMap.values()),
+    watchWorkouts: Array.from(watchMap.values()),
+    dailyHealth: Array.from(healthMap.values()),
   });
 
   return {
@@ -331,5 +409,7 @@ export async function importBackup(
     routinesImported: payload.data.routines.length,
     sessionsImported: payload.data.sessions.length,
     exercisesImported: payload.data.exercises.length,
+    watchWorkoutsImported: incomingWatchWorkouts.length,
+    dailyHealthImported: incomingDailyHealth.length,
   };
 }

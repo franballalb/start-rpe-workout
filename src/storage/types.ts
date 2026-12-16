@@ -1,15 +1,30 @@
-import type { Exercise, Profile, Routine, WorkoutSession } from '../domain/types.ts';
+import type {
+  AppleWatchWorkout,
+  DailyHealthEntry,
+  Exercise,
+  Profile,
+  Routine,
+  WorkoutSession,
+} from '../domain/types.ts';
 
-export const DB_SCHEMA_VERSION = 1;
+export const DB_SCHEMA_VERSION = 2;
 export const BACKUP_FORMAT_ID = 'rpe-progression-backup' as const;
 
-export type StoreName = 'profiles' | 'exercises' | 'routines' | 'sessions';
+export type StoreName =
+  | 'profiles'
+  | 'exercises'
+  | 'routines'
+  | 'sessions'
+  | 'watchWorkouts'
+  | 'dailyHealth';
 
 export interface StoreRecordMap {
   profiles: Profile;
   exercises: Exercise;
   routines: Routine;
   sessions: WorkoutSession;
+  watchWorkouts: AppleWatchWorkout;
+  dailyHealth: DailyHealthEntry;
 }
 
 export interface AppDatabaseSnapshot {
@@ -19,6 +34,8 @@ export interface AppDatabaseSnapshot {
   exercises: Exercise[];
   routines: Routine[];
   sessions: WorkoutSession[];
+  watchWorkouts?: AppleWatchWorkout[];
+  dailyHealth?: DailyHealthEntry[];
 }
 
 export type BackupScope = 'all' | 'profile';
@@ -36,6 +53,8 @@ export interface BackupPayload {
     exercises: Exercise[];
     routines: Routine[];
     sessions: WorkoutSession[];
+    watchWorkouts?: AppleWatchWorkout[];
+    dailyHealth?: DailyHealthEntry[];
   };
 }
 

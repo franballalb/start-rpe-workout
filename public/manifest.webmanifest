@@ -51,6 +51,12 @@
       "url": "./?tab=rutinas"
     },
     {
+      "name": "HealthHub",
+      "short_name": "Health",
+      "description": "Importa entrenamientos del Apple Watch, sueño y recuperación",
+      "url": "./?tab=health"
+    },
+    {
       "name": "PR Scoreboard",
       "short_name": "PRs",
       "description": "Consulta tus récords y 1RM estimado por perfil",

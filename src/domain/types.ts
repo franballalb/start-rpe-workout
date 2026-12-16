@@ -388,3 +388,64 @@ export interface PRRecord {
   sessionId: string;
   estimated1RM: number;
 }
+
+// ==================== PHASE 6A: HEALTHHUB (APPLE WATCH & SLEEP) ====================
+
+export type SleepQuality = 'poor' | 'fair' | 'good' | 'optimal';
+
+export type HealthImportSource =
+  | 'apple_shortcuts'
+  | 'health_auto_export'
+  | 'apple_health_xml'
+  | 'csv'
+  | 'manual';
+
+export interface AppleWatchWorkout {
+  id: string;
+  profileId: string;
+  /** Clave determinista para evitar duplicados al re-importar desde Apple Watch / Atajos. */
+  externalId?: string;
+  /** Tipo de actividad (ej. "Traditional Strength Training", "HIIT", "Walking"). */
+  activityType: string;
+  startedAt: string;
+  endedAt?: string;
+  durationSeconds: number;
+  activeCalories?: number;
+  totalCalories?: number;
+  avgHeartRate?: number;
+  maxHeartRate?: number;
+  minHeartRate?: number;
+  distanceKm?: number;
+  sourceName?: string;
+  /** ID de la sesión de START RPE dentro del mismo perfil con la que se relaciona. */
+  linkedSessionId?: string;
+  notes?: string;
+  importedAt: string;
+}
+
+export interface DailyHealthEntry {
+  id: string;
+  profileId: string;
+  /** Fecha local YYYY-MM-DD (clave única por perfil). */
+  date: string;
+  /** Minutos totales dormidos (Apple Watch / Apple Salud). */
+  sleepDurationMinutes?: number;
+  sleepInBedMinutes?: number;
+  sleepDeepMinutes?: number;
+  sleepRemMinutes?: number;
+  sleepCoreMinutes?: number;
+  sleepAwakeMinutes?: number;
+  sleepQuality?: SleepQuality;
+  /** Frecuencia cardíaca en reposo (bpm). */
+  restingHeartRate?: number;
+  /** Variabilidad de la frecuencia cardíaca SDNN (ms). */
+  hrvMs?: number;
+  steps?: number;
+  activeCalories?: number;
+  bodyweight?: number;
+  bodyweightUnit?: WeightUnit;
+  sourceName?: string;
+  notes?: string;
+  updatedAt: string;
+}
+

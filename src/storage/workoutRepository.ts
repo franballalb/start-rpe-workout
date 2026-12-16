@@ -5,6 +5,8 @@ import {
   PROFILE_1_ID,
 } from '../data/seedProfiles.ts';
 import type {
+  AppleWatchWorkout,
+  DailyHealthEntry,
   Equipment,
   Exercise,
   MuscleGroup,
@@ -20,6 +22,13 @@ import type {
   WeightUnit,
   WorkoutSession,
 } from '../domain/types.ts';
+import {
+  classifySleepQuality,
+  findBestSessionMatch,
+  type ParsedAppleHealthImport,
+  type ParsedDailyHealthDraft,
+  type ParsedWatchWorkoutDraft,
+} from '../engine/appleHealthImport.ts';
 import { getNextLpWeek } from '../engine/beastSlayerWaves.ts';
 import { computePrScoreboard } from '../engine/prScoreboard.ts';
 import { evaluateProgression } from '../engine/progressionEngine.ts';
@@ -155,6 +164,8 @@ export class WorkoutRepository {
         exercises,
         routines,
         sessions: [],
+        watchWorkouts: [],
+        dailyHealth: [],
       });
       return;
     }
@@ -265,9 +276,11 @@ export class WorkoutRepository {
     }
 
     // Borrado en cascada aislado al perfil eliminado
-    const [routines, sessions] = await Promise.all([
+    const [routines, sessions, watchWorkouts, dailyHealth] = await Promise.all([
       this.adapter.getAll('routines'),
       this.adapter.getAll('sessions'),
+      this.adapter.getAll('watchWorkouts'),
+      this.adapter.getAll('dailyHealth'),
     ]);
 
     for (const r of routines) {
@@ -278,6 +291,16 @@ export class WorkoutRepository {
     for (const s of sessions) {
       if (s.profileId === profileId) {
         await this.adapter.delete('sessions', s.id);
+      }
+    }
+    for (const w of watchWorkouts) {
+      if (w.profileId === profileId) {
+        await this.adapter.delete('watchWorkouts', w.id);
+      }
+    }
+    for (const h of dailyHealth) {
+      if (h.profileId === profileId) {
+        await this.adapter.delete('dailyHealth', h.id);
       }
     }
     await this.adapter.delete('profiles', profileId);
@@ -793,6 +816,243 @@ export class WorkoutRepository {
 
   async deleteSession(sessionId: string): Promise<void> {
     await this.adapter.delete('sessions', sessionId);
+    // Desvincula cualquier workout de Apple Watch que apuntara a esta sesión eliminada
+    const allWatch = await this.adapter.getAll('watchWorkouts');
+    for (const w of allWatch) {
+      if (w.linkedSessionId === sessionId) {
+        await this.adapter.put('watchWorkouts', {
+          ...w,
+          linkedSessionId: undefined,
+        });
+      }
+    }
+  }
+
+  // ==================== HEALTHHUB (APPLE WATCH & DAILY HEALTH) ====================
+
+  async listWatchWorkoutsByProfile(profileId: string): Promise<AppleWatchWorkout[]> {
+    const all = await this.adapter.getAll('watchWorkouts');
+    return all
+      .filter((w) => w.profileId === profileId)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  async upsertWatchWorkout(
+    profileId: string,
+    draft: ParsedWatchWorkoutDraft,
+    options?: { autoMatch?: boolean; linkedSessionId?: string; nowIso?: string },
+  ): Promise<{ workout: AppleWatchWorkout; created: boolean; matchedSessionId?: string }> {
+    const profile = await this.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+
+    const nowIso = options?.nowIso ?? new Date().toISOString();
+    const existingList = await this.listWatchWorkoutsByProfile(profileId);
+    const existing = draft.externalId
+      ? existingList.find((w) => w.externalId === draft.externalId)
+      : undefined;
+
+    let linkedSessionId = options?.linkedSessionId ?? existing?.linkedSessionId;
+    let matchedSessionId: string | undefined;
+
+    if (!linkedSessionId && (options?.autoMatch ?? true)) {
+      const sessions = await this.listSessionsByProfile(profileId);
+      const alreadyLinked = new Set(
+        existingList
+          .filter((w) => w.id !== existing?.id && Boolean(w.linkedSessionId))
+          .map((w) => w.linkedSessionId!),
+      );
+      const match = findBestSessionMatch(draft, sessions, alreadyLinked);
+      if (match) {
+        linkedSessionId = match.sessionId;
+        matchedSessionId = match.sessionId;
+      }
+    }
+
+    const record: AppleWatchWorkout = {
+      id: existing?.id ?? generateId('watch'),
+      profileId,
+      externalId: draft.externalId,
+      activityType: draft.activityType,
+      startedAt: draft.startedAt,
+      endedAt: draft.endedAt ?? existing?.endedAt,
+      durationSeconds: draft.durationSeconds,
+      activeCalories: draft.activeCalories ?? existing?.activeCalories,
+      totalCalories: draft.totalCalories ?? existing?.totalCalories,
+      avgHeartRate: draft.avgHeartRate ?? existing?.avgHeartRate,
+      maxHeartRate: draft.maxHeartRate ?? existing?.maxHeartRate,
+      minHeartRate: draft.minHeartRate ?? existing?.minHeartRate,
+      distanceKm: draft.distanceKm ?? existing?.distanceKm,
+      sourceName: draft.sourceName ?? existing?.sourceName ?? 'Apple Watch',
+      linkedSessionId,
+      notes: draft.notes ?? existing?.notes,
+      importedAt: existing?.importedAt ?? nowIso,
+    };
+
+    await this.adapter.put('watchWorkouts', record);
+    return {
+      workout: record,
+      created: !existing,
+      matchedSessionId,
+    };
+  }
+
+  async linkWatchWorkoutToSession(
+    profileId: string,
+    watchWorkoutId: string,
+    sessionId: string | null,
+  ): Promise<AppleWatchWorkout> {
+    const watchWorkout = await this.adapter.getById('watchWorkouts', watchWorkoutId);
+    if (!watchWorkout || watchWorkout.profileId !== profileId) {
+      throw new Error(`El entrenamiento de Apple Watch "${watchWorkoutId}" no pertenece a este perfil.`);
+    }
+
+    if (sessionId !== null) {
+      const session = await this.adapter.getById('sessions', sessionId);
+      if (!session || session.profileId !== profileId) {
+        throw new Error(`La sesión "${sessionId}" no pertenece a este perfil.`);
+      }
+
+      // Garantiza relación 1 a 1 dentro del perfil
+      const allProfileWatch = await this.listWatchWorkoutsByProfile(profileId);
+      for (const other of allProfileWatch) {
+        if (other.id !== watchWorkoutId && other.linkedSessionId === sessionId) {
+          await this.adapter.put('watchWorkouts', {
+            ...other,
+            linkedSessionId: undefined,
+          });
+        }
+      }
+    }
+
+    const updated: AppleWatchWorkout = {
+      ...watchWorkout,
+      linkedSessionId: sessionId ?? undefined,
+    };
+    await this.adapter.put('watchWorkouts', updated);
+    return updated;
+  }
+
+  async autoLinkWatchWorkouts(profileId: string): Promise<number> {
+    const [watchWorkouts, sessions] = await Promise.all([
+      this.listWatchWorkoutsByProfile(profileId),
+      this.listSessionsByProfile(profileId),
+    ]);
+
+    const alreadyLinked = new Set(
+      watchWorkouts.filter((w) => Boolean(w.linkedSessionId)).map((w) => w.linkedSessionId!),
+    );
+
+    let linkedCount = 0;
+    for (const w of watchWorkouts) {
+      if (w.linkedSessionId) continue;
+      const match = findBestSessionMatch(w, sessions, alreadyLinked);
+      if (!match) continue;
+      alreadyLinked.add(match.sessionId);
+      await this.adapter.put('watchWorkouts', {
+        ...w,
+        linkedSessionId: match.sessionId,
+      });
+      linkedCount++;
+    }
+    return linkedCount;
+  }
+
+  async deleteWatchWorkout(watchWorkoutId: string): Promise<void> {
+    await this.adapter.delete('watchWorkouts', watchWorkoutId);
+  }
+
+  async listDailyHealthByProfile(profileId: string): Promise<DailyHealthEntry[]> {
+    const all = await this.adapter.getAll('dailyHealth');
+    return all
+      .filter((h) => h.profileId === profileId)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async upsertDailyHealth(
+    profileId: string,
+    draft: ParsedDailyHealthDraft,
+    nowIso = new Date().toISOString(),
+  ): Promise<DailyHealthEntry> {
+    const profile = await this.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+
+    const existingList = await this.listDailyHealthByProfile(profileId);
+    const existing = existingList.find((h) => h.date === draft.date);
+
+    const sleepDurationMinutes = draft.sleepDurationMinutes ?? existing?.sleepDurationMinutes;
+    const merged: DailyHealthEntry = {
+      id: existing?.id ?? `health:${profileId}:${draft.date}`,
+      profileId,
+      date: draft.date,
+      sleepDurationMinutes,
+      sleepInBedMinutes: draft.sleepInBedMinutes ?? existing?.sleepInBedMinutes,
+      sleepDeepMinutes: draft.sleepDeepMinutes ?? existing?.sleepDeepMinutes,
+      sleepRemMinutes: draft.sleepRemMinutes ?? existing?.sleepRemMinutes,
+      sleepCoreMinutes: draft.sleepCoreMinutes ?? existing?.sleepCoreMinutes,
+      sleepAwakeMinutes: draft.sleepAwakeMinutes ?? existing?.sleepAwakeMinutes,
+      sleepQuality:
+        draft.sleepQuality ?? existing?.sleepQuality ?? classifySleepQuality(sleepDurationMinutes),
+      restingHeartRate: draft.restingHeartRate ?? existing?.restingHeartRate,
+      hrvMs: draft.hrvMs ?? existing?.hrvMs,
+      steps: draft.steps ?? existing?.steps,
+      activeCalories: draft.activeCalories ?? existing?.activeCalories,
+      bodyweight: draft.bodyweight ?? existing?.bodyweight,
+      bodyweightUnit:
+        draft.bodyweight !== undefined ? profile.weightUnit : existing?.bodyweightUnit,
+      sourceName: draft.sourceName ?? existing?.sourceName ?? 'Apple Watch',
+      notes: draft.notes ?? existing?.notes,
+      updatedAt: nowIso,
+    };
+
+    await this.adapter.put('dailyHealth', merged);
+    return merged;
+  }
+
+  async deleteDailyHealth(entryId: string): Promise<void> {
+    await this.adapter.delete('dailyHealth', entryId);
+  }
+
+  async importAppleHealthData(
+    profileId: string,
+    parsed: ParsedAppleHealthImport,
+    options?: { autoMatch?: boolean; nowIso?: string },
+  ): Promise<{
+    workoutsAdded: number;
+    workoutsUpdated: number;
+    workoutsAutoLinked: number;
+    dailyHealthUpserted: number;
+  }> {
+    const nowIso = options?.nowIso ?? new Date().toISOString();
+    let workoutsAdded = 0;
+    let workoutsUpdated = 0;
+    let workoutsAutoLinked = 0;
+
+    for (const wDraft of parsed.workouts) {
+      const res = await this.upsertWatchWorkout(profileId, wDraft, {
+        autoMatch: options?.autoMatch ?? true,
+        nowIso,
+      });
+      if (res.created) workoutsAdded++;
+      else workoutsUpdated++;
+      if (res.matchedSessionId) workoutsAutoLinked++;
+    }
+
+    let dailyHealthUpserted = 0;
+    for (const hDraft of parsed.dailyHealth) {
+      await this.upsertDailyHealth(profileId, hDraft, nowIso);
+      dailyHealthUpserted++;
+    }
+
+    return {
+      workoutsAdded,
+      workoutsUpdated,
+      workoutsAutoLinked,
+      dailyHealthUpserted,
+    };
   }
 
   // ==================== PROGRESSION & PR INTEGRATION ====================
@@ -877,13 +1137,16 @@ export class WorkoutRepository {
   // ==================== SNAPSHOT HELPERS ====================
 
   async getSnapshot(): Promise<AppDatabaseSnapshot> {
-    const [profiles, exercises, routines, sessions, activeProfileId] = await Promise.all([
-      this.listProfiles(),
-      this.adapter.getAll('exercises'),
-      this.adapter.getAll('routines'),
-      this.adapter.getAll('sessions'),
-      this.getActiveProfileId(),
-    ]);
+    const [profiles, exercises, routines, sessions, watchWorkouts, dailyHealth, activeProfileId] =
+      await Promise.all([
+        this.listProfiles(),
+        this.adapter.getAll('exercises'),
+        this.adapter.getAll('routines'),
+        this.adapter.getAll('sessions'),
+        this.adapter.getAll('watchWorkouts'),
+        this.adapter.getAll('dailyHealth'),
+        this.getActiveProfileId(),
+      ]);
 
     return {
       schemaVersion: DB_SCHEMA_VERSION,
@@ -892,6 +1155,8 @@ export class WorkoutRepository {
       exercises,
       routines,
       sessions,
+      watchWorkouts,
+      dailyHealth,
     };
   }
 
