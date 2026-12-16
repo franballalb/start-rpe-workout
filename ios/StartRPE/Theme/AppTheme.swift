@@ -6,9 +6,12 @@ enum AppTheme {
     static let bgCard = Color(hex: 0x151515)
     static let bgChip = Color(hex: 0x1E1E1E)
     static let bgSurface = Color(hex: 0x222222)
+    static let bgRow = Color(hex: 0x2A2A2A)
     static let bgForest = Color(hex: 0x253129)
+    static let bgProg = Color(hex: 0x26342D)
     static let bgHist = Color(hex: 0x111B15)
     static let rule = Color(hex: 0x333333)
+    static let ruleStrong = Color(hex: 0x444444)
     static let inkPrimary = Color.white
     static let inkSecondary = Color(hex: 0x888888)
     static let inkRow = Color(hex: 0xBBBBBB)

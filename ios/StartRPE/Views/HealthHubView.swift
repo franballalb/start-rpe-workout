@@ -393,6 +393,19 @@ struct HealthHubView: View {
                                     let maxTxt = w.maxHeartRate.map { " · \($0) max" } ?? ""
                                     telemetryChip("♥ \(avgHr) avg\(maxTxt)", isHr: true)
                                 }
+                                Spacer()
+                                let isCardioSaved = store.profileCardioSessions.contains { $0.linkedWatchWorkoutId == w.id }
+                                Button {
+                                    store.importWatchWorkoutAsCardio(w)
+                                } label: {
+                                    Text(isCardioSaved ? "✓ Cardio" : "+ Cardio")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .foregroundStyle(isCardioSaved ? AppTheme.accentGreen : .black)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 4)
+                                        .background(isCardioSaved ? AppTheme.bgHist : AppTheme.accentGreen)
+                                        .clipShape(Capsule())
+                                }
                             }
 
                             Divider().overlay(AppTheme.rule)

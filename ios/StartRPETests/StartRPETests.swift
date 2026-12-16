@@ -3,10 +3,10 @@ import XCTest
 
 final class StartRPETests: XCTestCase {
     func testProgressionEngineTripleAndDDPAndRpe10Brake() {
-        let ex = SeedData.baseExerciseCatalog.first { $0.id == "bench_press" }
+        let ex = SeedData.baseExerciseCatalog.first { $0.id == "ex-flat-press" }
         let reTriple = RoutineExercise(
             id: "re-1",
-            exerciseId: "bench_press",
+            exerciseId: "ex-flat-press",
             customLabel: nil,
             order: 1,
             progression: ProgressionConfig(
@@ -26,14 +26,14 @@ final class StartRPETests: XCTestCase {
 
         let now = Date()
         let cleanMaxSets = (1...3).map { i in
-            SetLog(id: "s\(i)", routineExerciseId: "re-1", exerciseId: "bench_press", setIndex: i, type: .working, weight: 185, reps: 10, rpe: 8.5, repQuality: .clean, completedAt: now)
+            SetLog(id: "s\(i)", routineExerciseId: "re-1", exerciseId: "ex-flat-press", setIndex: i, type: .working, weight: 185, reps: 10, rpe: 8.5, repQuality: .clean, completedAt: now)
         }
         let recAddSet = ProgressionEngine.evaluate(routineExercise: reTriple, exercise: ex, unit: .lb, rpeTolerance: 0.5, sessionDeload: false, recentSessions: [cleanMaxSets])
         XCTAssertEqual(recAddSet.action, .increaseSets)
         XCTAssertEqual(recAddSet.suggestedSets, 4)
 
         let rpe10Sets = [
-            SetLog(id: "s1", routineExerciseId: "re-1", exerciseId: "bench_press", setIndex: 1, type: .working, weight: 185, reps: 10, rpe: 10.0, repQuality: .clean, completedAt: now)
+            SetLog(id: "s1", routineExerciseId: "re-1", exerciseId: "ex-flat-press", setIndex: 1, type: .working, weight: 185, reps: 10, rpe: 10.0, repQuality: .clean, completedAt: now)
         ]
         let recBrake = ProgressionEngine.evaluate(routineExercise: reTriple, exercise: ex, unit: .lb, rpeTolerance: 0.5, sessionDeload: false, recentSessions: [rpe10Sets])
         XCTAssertEqual(recBrake.action, .hold)
@@ -249,5 +249,84 @@ final class StartRPETests: XCTestCase {
         // Nuevo reporte debe detectar recomposición limpia (grasa baja y MME sube!)
         let nextReport = store.bevelReport
         XCTAssertTrue(nextReport.recommendations.contains { $0.id == "inbody-trend-recomp" })
+    }
+
+    @MainActor
+    func testExactWebSeedRoutinesCardioAndWebBackupImport() throws {
+        let store = AppStore(inMemory: true)
+
+        // Verifica que el catálogo completo y las rutinas exactas se cargaron desde seed_routines.json
+        XCTAssertEqual(store.db.exercises.count, 90)
+        XCTAssertEqual(store.profileRoutines.count, 4) // Beast Slayer, The Hybrid, The Hunter, Raider 2025
+        XCTAssertEqual(store.activeRoutine?.name, "Beast Slayer")
+        XCTAssertEqual(store.activeDay?.name, "Day 1 - Bull Stomp")
+        XCTAssertEqual(store.activeDay?.exercises.first?.customLabel, "ATG Leg Press")
+        XCTAssertEqual(store.activeDay?.exercises.first?.initialWeightLb, 430)
+
+        // Verifica rutinas de Cardio precargadas y carga desde Apple Watch
+        XCTAssertGreaterThanOrEqual(store.profileCardioRoutines.count, 4)
+        let customCardio = CardioRoutine(
+            id: "cardio-test-1",
+            profileId: SeedData.profile1Id,
+            name: "Caminata 12% Post-Pesas",
+            activity: .zone2Walk,
+            targetMinutes: 30,
+            targetHrMin: 120,
+            targetHrMax: 138,
+            intensityNote: "12% · 4.8 km/h",
+            notes: nil,
+            createdAt: Date()
+        )
+        store.saveCardioRoutine(customCardio)
+        XCTAssertTrue(store.profileCardioRoutines.contains { $0.id == "cardio-test-1" })
+
+        store.loadDemoWatchData()
+        let watch = store.profileWatchWorkouts[0]
+        store.importWatchWorkoutAsCardio(watch)
+        XCTAssertEqual(store.profileCardioSessions.count, 1)
+        XCTAssertEqual(store.profileCardioSessions[0].linkedWatchWorkoutId, watch.id)
+
+        // Verifica importación de respaldo JSON desde la PWA web
+        let webJson = """
+        {
+          "version": 1,
+          "data": {
+            "sessions": [
+              {
+                "id": "web-sess-001",
+                "profileId": "profile-1",
+                "routineId": "routine-beast-slayer-profile-1",
+                "routineDayId": "day-bs-1",
+                "startedAt": "2026-12-15T18:00:00.000Z",
+                "completedAt": "2026-12-15T19:15:00.000Z",
+                "unit": "lb",
+                "sets": [
+                  {
+                    "id": "ws-1",
+                    "routineExerciseId": "re-bs1-atg-leg-press",
+                    "exerciseId": "ex-atg-leg-press",
+                    "setIndex": 1,
+                    "type": "working",
+                    "weight": 430,
+                    "reps": 10,
+                    "rpe": 8.5,
+                    "repQuality": "clean",
+                    "completedAt": "2026-12-15T18:10:00.000Z"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        """
+        let importedCount = try store.mergeWebBackupData(Data(webJson.utf8))
+        XCTAssertEqual(importedCount, 1)
+        XCTAssertTrue(store.profileSessions.contains { $0.id == "web-sess-001" && $0.routineDayName == "Day 1 - Bull Stomp" })
+
+        // Verifica Perfil 2 (Isa) con sus 3 rutinas exactas y aislamiento de cardio
+        store.switchProfile(to: SeedData.profile2Id)
+        XCTAssertEqual(store.profileRoutines.count, 3)
+        XCTAssertEqual(store.activeRoutine?.name, "BL + U + L")
+        XCTAssertEqual(store.profileCardioSessions.count, 0)
     }
 }

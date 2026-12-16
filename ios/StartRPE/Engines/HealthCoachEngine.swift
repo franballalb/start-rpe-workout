@@ -75,6 +75,7 @@ enum HealthCoachEngine {
         activeDiet: DietPlan?,
         activeDay: RoutineDay?,
         inBodyScans: [InBodyScan] = [],
+        cardioSessions: [CardioSession] = [],
         now: Date = Date()
     ) -> BevelHealthReport {
         let todayKey = DateKeyFormatter.localDateKey(from: now)
@@ -218,7 +219,13 @@ enum HealthCoachEngine {
         }
 
         // Bevel Strain Ring today + Target Strain calibrated to Recovery
-        let strainPct = computeTodayStrain(todayKey: todayKey, sessions: sessions, watchWorkouts: watchWorkouts, todayEntry: todayEntry)
+        let strainPct = computeTodayStrain(
+            todayKey: todayKey,
+            sessions: sessions,
+            watchWorkouts: watchWorkouts,
+            cardioSessions: cardioSessions,
+            todayEntry: todayEntry
+        )
         let recRef = recoveryPct ?? 72
         let targetStrain: (min: Int, max: Int) =
             recRef >= 85 ? (65, 85) :
@@ -540,6 +547,7 @@ enum HealthCoachEngine {
         todayKey: String,
         sessions: [WorkoutSession],
         watchWorkouts: [WatchWorkoutRecord],
+        cardioSessions: [CardioSession],
         todayEntry: DailyHealthRecord?
     ) -> Int {
         var pts = 0.0
@@ -549,12 +557,22 @@ enum HealthCoachEngine {
                 pts += 2.2 * max(0.6, (rpe - 5.0) / 3.5)
             }
         }
+        let linkedWatchIds = Set(cardioSessions.compactMap(\.linkedWatchWorkoutId))
         for w in watchWorkouts where DateKeyFormatter.localDateKey(from: w.startedAt) == todayKey {
             let mins = Double(w.durationSeconds) / 60.0
             let hrBonus = (w.avgHeartRate ?? 0) >= 130 ? 1.25 : 1.0
             let kcalFactor = w.activeCalories.map { Double($0) / 14.0 } ?? (mins * 0.45)
             let weight = w.linkedSessionId != nil ? 0.45 : 1.0
             pts += kcalFactor * hrBonus * weight
+        }
+        for c in cardioSessions where DateKeyFormatter.localDateKey(from: c.startedAt) == todayKey {
+            if let wid = c.linkedWatchWorkoutId, linkedWatchIds.contains(wid),
+               watchWorkouts.contains(where: { $0.id == wid }) {
+                continue // ya contado vía watchWorkouts
+            }
+            let hrBonus = (c.avgHeartRate ?? 0) >= 135 ? 1.2 : 1.0
+            let kcalFactor = c.calories.map { Double($0) / 14.0 } ?? (Double(c.durationMinutes) * 0.5)
+            pts += kcalFactor * hrBonus
         }
         if let steps = todayEntry?.steps, steps > 2000 {
             pts += min(18.0, Double(steps - 2000) / 700.0)

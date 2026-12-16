@@ -6,20 +6,94 @@ struct HistoryView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
-                    if store.profileSessions.isEmpty {
+                VStack(spacing: 14) {
+                    if store.profileSessions.isEmpty && store.profileCardioSessions.isEmpty {
                         VStack(spacing: 6) {
                             Text("Sin sesiones guardadas")
                                 .font(.headline)
-                            Text("Cuando guardes un entrenamiento en \(store.activeProfile.name), aparecerá aquí junto a su telemetría del Apple Watch.")
+                                .foregroundStyle(AppTheme.inkPrimary)
+                            Text("Cuando guardes un entrenamiento de fuerza o cardio en \(store.activeProfile.name), aparecerá aquí junto a su telemetría del Apple Watch.")
                                 .font(.caption)
                                 .foregroundStyle(AppTheme.inkSecondary)
                                 .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
-                        .darkCard()
-                    } else {
-                        VStack(spacing: 10) {
+                        .darkCard(radius: 25)
+                    }
+
+                    if !store.profileCardioSessions.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Cardio registrado (\(store.profileCardioSessions.count))")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.inkPrimary)
+
+                            ForEach(store.profileCardioSessions) { cardio in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(alignment: .top) {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: cardio.activity.systemImage)
+                                                .foregroundStyle(AppTheme.accentGreen)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(cardio.title)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(AppTheme.inkPrimary)
+                                                Text("\(DateKeyFormatter.shortDate(cardio.startedAt)) · \(cardio.durationMinutes) min\(cardio.rpe.map { String(format: " · RPE %.1f", $0) } ?? "")")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(AppTheme.inkSecondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        if cardio.isZone2 {
+                                            Text("Zona 2")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(AppTheme.accentGreen)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 3)
+                                                .background(AppTheme.bgHist)
+                                                .clipShape(Capsule())
+                                        }
+                                        Button(role: .destructive) {
+                                            store.deleteCardioSession(cardio.id)
+                                        } label: {
+                                            Image(systemName: "trash")
+                                                .font(.caption)
+                                                .foregroundStyle(AppTheme.inkSecondary)
+                                        }
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        if let kcal = cardio.calories {
+                                            chip("\(kcal) kcal")
+                                        }
+                                        if let avg = cardio.avgHeartRate {
+                                            chip("♥ \(avg)\(cardio.maxHeartRate.map { "/\($0)" } ?? "") bpm", accent: true)
+                                        }
+                                        if let km = cardio.distanceKm {
+                                            chip(String(format: "%.2f km", km))
+                                        }
+                                    }
+
+                                    if let notes = cardio.notes, !notes.isEmpty {
+                                        Text(notes)
+                                            .font(.caption2)
+                                            .foregroundStyle(AppTheme.inkSecondary)
+                                    }
+                                }
+                                .padding(12)
+                                .background(AppTheme.bgChip)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.rule, lineWidth: 1))
+                            }
+                        }
+                        .darkCard(radius: 25)
+                    }
+
+                    if !store.profileSessions.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Sesiones de Fuerza (\(store.profileSessions.count))")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.inkPrimary)
+
                             ForEach(store.profileSessions) { session in
                                 let linkedWatch = store.linkedWatchWorkout(forSessionId: session.id)
                                 VStack(alignment: .leading, spacing: 6) {
@@ -65,11 +139,11 @@ struct HistoryView: View {
                                 }
                                 .padding(12)
                                 .background(AppTheme.bgChip)
-                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.rule, lineWidth: 1))
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 18).stroke(AppTheme.rule, lineWidth: 1))
                             }
                         }
-                        .darkCard()
+                        .darkCard(radius: 25)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -83,5 +157,16 @@ struct HistoryView: View {
                 }
             }
         }
+    }
+
+    private func chip(_ text: String, accent: Bool = false) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(accent ? AppTheme.accentGreen : AppTheme.inkRow)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(accent ? AppTheme.bgHist : AppTheme.bgSurface)
+            .clipShape(Capsule())
     }
 }

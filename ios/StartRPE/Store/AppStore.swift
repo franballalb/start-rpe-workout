@@ -6,6 +6,7 @@ import Observation
 final class AppStore {
     var db: AppDatabase
     var selectedTab: AppTab = .train
+    var trainMode: TrainMode = .strength
     var healthSection: HealthSection = .coach
     var selectedDayId: String = ""
     var sessionDeload: Bool = false
@@ -21,6 +22,13 @@ final class AppStore {
         case health
         case prs
         case history
+    }
+
+    enum TrainMode: String, CaseIterable, Identifiable {
+        case strength = "Fuerza"
+        case cardio = "Cardio"
+
+        var id: String { rawValue }
     }
 
     enum HealthSection: String, CaseIterable, Identifiable {
@@ -47,11 +55,46 @@ final class AppStore {
             if let fileURL, let data = try? Data(contentsOf: fileURL),
                var decoded = try? JSONDecoder().decode(AppDatabase.self, from: data),
                !decoded.profiles.isEmpty {
+                var migrated = false
                 if decoded.schemaVersion < 2 && decoded.inBodyScans.isEmpty {
                     decoded.inBodyScans = SeedData.createInitialInBodyScans(profileId: SeedData.profile1Id)
-                    decoded.schemaVersion = 2
+                    migrated = true
+                }
+                if decoded.schemaVersion < 3 {
+                    // Actualizar catálogo a los 90 ejercicios exactos y reemplazar las rutinas borrador v1
+                    // por las 7 rutinas exactas de Google Sheets (conservando cualquier rutina generada/personalizada)
+                    let fullCatalog = SeedData.baseExerciseCatalog
+                    let existingCustom = decoded.exercises.filter { ex in
+                        !fullCatalog.contains(where: { $0.id == ex.id })
+                    }
+                    decoded.exercises = fullCatalog + existingCustom
+
+                    let legacySeedIds: Set<String> = [
+                        "routine-beast-slayer",
+                        "routine-hybrid",
+                        "routine-raider-2025",
+                        "routine-isa-bl-u-l",
+                        "routine-isa-bl-u-la-sh",
+                        "routine-isa-fullbody",
+                    ]
+                    let userCustomRoutines = decoded.routines.filter { !legacySeedIds.contains($0.id) }
+                    let exactSeedRoutines = SeedData.createInitialRoutines()
+                    let mergedRoutines = exactSeedRoutines.filter { sr in
+                        !userCustomRoutines.contains(where: { $0.id == sr.id })
+                    } + userCustomRoutines
+                    decoded.routines = mergedRoutines
+
+                    if decoded.cardioRoutines.isEmpty {
+                        decoded.cardioRoutines = SeedData.createInitialCardioRoutines(profileId: SeedData.profile1Id)
+                            + SeedData.createInitialCardioRoutines(profileId: SeedData.profile2Id)
+                    }
+                    decoded.schemaVersion = 3
+                    migrated = true
                 }
                 self.db = decoded
+                if migrated {
+                    saveToDisk()
+                }
             } else {
                 self.db = SeedData.createInitialDatabase()
                 saveToDisk()
@@ -81,6 +124,18 @@ final class AppStore {
 
     var profileSessions: [WorkoutSession] {
         db.sessions
+            .filter { $0.profileId == activeProfile.id }
+            .sorted { $0.startedAt > $1.startedAt }
+    }
+
+    var profileCardioRoutines: [CardioRoutine] {
+        db.cardioRoutines
+            .filter { $0.profileId == activeProfile.id }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var profileCardioSessions: [CardioSession] {
+        db.cardioSessions
             .filter { $0.profileId == activeProfile.id }
             .sorted { $0.startedAt > $1.startedAt }
     }
@@ -137,7 +192,8 @@ final class AppStore {
             sessions: profileSessions,
             activeDiet: activeDietPlan,
             activeDay: activeDay,
-            inBodyScans: profileInBodyScans
+            inBodyScans: profileInBodyScans,
+            cardioSessions: profileCardioSessions
         )
     }
 
@@ -535,11 +591,179 @@ final class AppStore {
         return InBodyParser.parse(text: text, profileId: activeProfile.id, sourceName: url.lastPathComponent)
     }
 
+    // MARK: - Cardio Routines & Sessions (+ Apple Watch 1-Tap Import)
+
+    func saveCardioRoutine(_ routine: CardioRoutine) {
+        if let idx = db.cardioRoutines.firstIndex(where: { $0.id == routine.id }) {
+            db.cardioRoutines[idx] = routine
+        } else {
+            db.cardioRoutines.insert(routine, at: 0)
+        }
+        saveToDisk()
+        notify("Rutina de cardio \"\(routine.name)\" guardada.")
+    }
+
+    func deleteCardioRoutine(_ routineId: String) {
+        db.cardioRoutines.removeAll { $0.id == routineId }
+        saveToDisk()
+    }
+
+    func saveCardioSession(_ session: CardioSession) {
+        if let idx = db.cardioSessions.firstIndex(where: { $0.id == session.id }) {
+            db.cardioSessions[idx] = session
+        } else {
+            db.cardioSessions.insert(session, at: 0)
+        }
+        saveToDisk()
+        notify("Cardio \"\(session.title)\" guardado (\(session.durationMinutes) min).")
+    }
+
+    func deleteCardioSession(_ sessionId: String) {
+        db.cardioSessions.removeAll { $0.id == sessionId }
+        saveToDisk()
+    }
+
+    func importWatchWorkoutAsCardio(_ watch: WatchWorkoutRecord) {
+        if db.cardioSessions.contains(where: { $0.profileId == activeProfile.id && $0.linkedWatchWorkoutId == watch.id }) {
+            notify("Este entrenamiento de Apple Watch ya está cargado en Cardio.")
+            return
+        }
+        let session = CardioSession(
+            id: "cardio-watch-\(UUID().uuidString.prefix(8))",
+            profileId: activeProfile.id,
+            cardioRoutineId: nil,
+            title: watch.spanishActivityLabel,
+            activity: CardioActivityKind.infer(fromWatchActivity: watch.activityType),
+            startedAt: watch.startedAt,
+            durationMinutes: max(1, watch.durationSeconds / 60),
+            calories: watch.activeCalories ?? watch.totalCalories,
+            avgHeartRate: watch.avgHeartRate,
+            maxHeartRate: watch.maxHeartRate,
+            distanceKm: watch.distanceKm,
+            rpe: nil,
+            notes: "Importado de \(watch.sourceName)",
+            linkedWatchWorkoutId: watch.id
+        )
+        db.cardioSessions.insert(session, at: 0)
+        saveToDisk()
+        notify("Cardio \"\(session.title)\" (\(session.durationMinutes) min) cargado desde Apple Watch.")
+    }
+
+    // MARK: - Importar Respaldo JSON desde la PWA Web
+
+    func importWebBackupJSON(from url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let count = try mergeWebBackupData(data)
+            saveToDisk()
+            notify("Respaldo web importado: \(count) sesión(es) sincronizada(s).")
+        } catch {
+            notify("No se pudo importar el respaldo JSON: \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    func mergeWebBackupData(_ data: Data) throws -> Int {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw NSError(domain: "StartRPE", code: 1, userInfo: [NSLocalizedDescriptionKey: "Formato JSON inválido."])
+        }
+        let payload = (root["data"] as? [String: Any]) ?? root
+        let rawSessions = (payload["sessions"] as? [[String: Any]]) ?? []
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoSimple = ISO8601DateFormatter()
+
+        func parseIso(_ raw: Any?) -> Date? {
+            guard let s = raw as? String else { return nil }
+            return iso.date(from: s) ?? isoSimple.date(from: s)
+        }
+
+        // Mapa de nombres de día por routineDayId para sesiones importadas
+        var dayNameById: [String: String] = [:]
+        for r in db.routines {
+            for d in r.days { dayNameById[d.id] = d.name }
+        }
+        if let rawRoutines = payload["routines"] as? [[String: Any]] {
+            for r in rawRoutines {
+                if let days = r["days"] as? [[String: Any]] {
+                    for d in days {
+                        if let did = d["id"] as? String, let dname = d["name"] as? String {
+                            dayNameById[did] = dname
+                        }
+                    }
+                }
+            }
+        }
+
+        var imported = 0
+        for s in rawSessions {
+            guard let sid = s["id"] as? String,
+                  let rid = s["routineId"] as? String,
+                  let did = s["routineDayId"] as? String else { continue }
+            if db.sessions.contains(where: { $0.id == sid }) { continue }
+
+            let rawPid = (s["profileId"] as? String) ?? activeProfile.id
+            let targetPid = db.profiles.contains(where: { $0.id == rawPid }) ? rawPid : activeProfile.id
+            let unit = WeightUnit(rawValue: (s["unit"] as? String) ?? "") ?? activeProfile.weightUnit
+            let startedAt = parseIso(s["startedAt"]) ?? Date()
+            let completedAt = parseIso(s["completedAt"]) ?? startedAt
+
+            let rawSets = (s["sets"] as? [[String: Any]]) ?? []
+            let sets: [SetLog] = rawSets.enumerated().compactMap { idx, st in
+                guard let reId = st["routineExerciseId"] as? String,
+                      let exId = st["exerciseId"] as? String else { return nil }
+                let weight = (st["weight"] as? NSNumber)?.doubleValue ?? 0
+                let reps = (st["reps"] as? NSNumber)?.intValue ?? 0
+                let rpe = (st["rpe"] as? NSNumber)?.doubleValue
+                let quality = RepQuality(rawValue: (st["repQuality"] as? String) ?? "clean") ?? .clean
+                let setType = SetType(rawValue: (st["type"] as? String) ?? "working") ?? .working
+                return SetLog(
+                    id: (st["id"] as? String) ?? "imp-\(UUID().uuidString.prefix(8))",
+                    routineExerciseId: reId,
+                    exerciseId: exId,
+                    setIndex: (st["setIndex"] as? NSNumber)?.intValue ?? (idx + 1),
+                    type: setType,
+                    weight: weight,
+                    bodyweight: (st["bodyweight"] as? NSNumber)?.doubleValue,
+                    addedWeight: (st["addedWeight"] as? NSNumber)?.doubleValue,
+                    reps: reps,
+                    rpe: rpe,
+                    repQuality: quality,
+                    durationSeconds: (st["durationSeconds"] as? NSNumber)?.intValue,
+                    completedAt: parseIso(st["completedAt"]) ?? completedAt
+                )
+            }
+            guard !sets.isEmpty else { continue }
+
+            let session = WorkoutSession(
+                id: sid,
+                profileId: targetPid,
+                routineId: rid,
+                routineDayId: did,
+                routineDayName: dayNameById[did] ?? "Sesión importada",
+                startedAt: startedAt,
+                completedAt: completedAt,
+                unit: unit,
+                isDeload: (s["isDeload"] as? Bool) ?? false,
+                elapsedSeconds: (s["elapsedSeconds"] as? NSNumber)?.intValue,
+                notes: s["notes"] as? String,
+                sets: sets
+            )
+            db.sessions.insert(session, at: 0)
+            imported += 1
+        }
+        _ = autoLinkWatchWorkouts(forProfileId: activeProfile.id)
+        return imported
+    }
+
     func executeCoachAction(_ action: CoachQuickAction) {
         switch action {
         case .activateDeload:
             sessionDeload = true
             selectedTab = .train
+            trainMode = .strength
             notify("Modo Deload −10% activado para hoy.")
         case .openDiet:
             selectedTab = .health

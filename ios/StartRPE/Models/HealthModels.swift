@@ -225,8 +225,105 @@ struct InBodyScan: Identifiable, Codable, Hashable {
     }
 }
 
+enum CardioActivityKind: String, Codable, CaseIterable, Identifiable {
+    case zone2Walk = "zone2_walk"
+    case running
+    case stairs
+    case cycling
+    case elliptical
+    case hiit
+    case rowing
+    case swimming
+    case custom
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .zone2Walk: return "Caminata Zona 2"
+        case .running: return "Carrera / Trote"
+        case .stairs: return "Escaladora"
+        case .cycling: return "Bici / Ciclismo"
+        case .elliptical: return "Elíptica"
+        case .hiit: return "HIIT / Intervalos"
+        case .rowing: return "Remo"
+        case .swimming: return "Natación"
+        case .custom: return "Cardio libre"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .zone2Walk: return "figure.walk"
+        case .running: return "figure.run"
+        case .stairs: return "figure.stair.stepper"
+        case .cycling: return "figure.indoor.cycle"
+        case .elliptical: return "figure.elliptical"
+        case .hiit: return "flame.fill"
+        case .rowing: return "figure.rower"
+        case .swimming: return "figure.pool.swim"
+        case .custom: return "heart.fill"
+        }
+    }
+
+    static func infer(fromWatchActivity raw: String) -> CardioActivityKind {
+        let key = raw.lowercased()
+        if key.contains("walk") || key.contains("camin") { return .zone2Walk }
+        if key.contains("run") || key.contains("carr") { return .running }
+        if key.contains("stair") || key.contains("escal") { return .stairs }
+        if key.contains("cycl") || key.contains("bici") { return .cycling }
+        if key.contains("ellip") || key.contains("elip") { return .elliptical }
+        if key.contains("hiit") || key.contains("interval") { return .hiit }
+        if key.contains("row") || key.contains("remo") { return .rowing }
+        if key.contains("swim") || key.contains("nata") { return .swimming }
+        return .custom
+    }
+}
+
+struct CardioRoutine: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    var name: String
+    var activity: CardioActivityKind
+    var targetMinutes: Int
+    var targetHrMin: Int?
+    var targetHrMax: Int?
+    var intensityNote: String?
+    var notes: String?
+    var createdAt: Date
+
+    var targetHrLabel: String? {
+        if let lo = targetHrMin, let hi = targetHrMax {
+            return "\(lo)–\(hi) bpm"
+        }
+        return nil
+    }
+}
+
+struct CardioSession: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    var cardioRoutineId: String?
+    var title: String
+    var activity: CardioActivityKind
+    var startedAt: Date
+    var durationMinutes: Int
+    var calories: Int?
+    var avgHeartRate: Int?
+    var maxHeartRate: Int?
+    var distanceKm: Double?
+    var rpe: Double?
+    var notes: String?
+    var linkedWatchWorkoutId: String?
+
+    var isZone2: Bool {
+        guard let hr = avgHeartRate else { return false }
+        return hr >= 110 && hr <= 142
+    }
+}
+
 struct AppDatabase: Codable {
-    var schemaVersion: Int = 2
+    var schemaVersion: Int = 3
     var activeProfileId: String
     var profiles: [UserProfile]
     var exercises: [Exercise]
@@ -236,6 +333,8 @@ struct AppDatabase: Codable {
     var dailyHealth: [DailyHealthRecord]
     var dietPlans: [DietPlan]
     var inBodyScans: [InBodyScan] = []
+    var cardioRoutines: [CardioRoutine] = []
+    var cardioSessions: [CardioSession] = []
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -248,10 +347,12 @@ struct AppDatabase: Codable {
         case dailyHealth
         case dietPlans
         case inBodyScans
+        case cardioRoutines
+        case cardioSessions
     }
 
     init(
-        schemaVersion: Int = 2,
+        schemaVersion: Int = 3,
         activeProfileId: String,
         profiles: [UserProfile],
         exercises: [Exercise],
@@ -260,7 +361,9 @@ struct AppDatabase: Codable {
         watchWorkouts: [WatchWorkoutRecord],
         dailyHealth: [DailyHealthRecord],
         dietPlans: [DietPlan],
-        inBodyScans: [InBodyScan] = []
+        inBodyScans: [InBodyScan] = [],
+        cardioRoutines: [CardioRoutine] = [],
+        cardioSessions: [CardioSession] = []
     ) {
         self.schemaVersion = schemaVersion
         self.activeProfileId = activeProfileId
@@ -272,6 +375,8 @@ struct AppDatabase: Codable {
         self.dailyHealth = dailyHealth
         self.dietPlans = dietPlans
         self.inBodyScans = inBodyScans
+        self.cardioRoutines = cardioRoutines
+        self.cardioSessions = cardioSessions
     }
 
     init(from decoder: Decoder) throws {
@@ -286,6 +391,8 @@ struct AppDatabase: Codable {
         dailyHealth = try c.decodeIfPresent([DailyHealthRecord].self, forKey: .dailyHealth) ?? []
         dietPlans = try c.decodeIfPresent([DietPlan].self, forKey: .dietPlans) ?? []
         inBodyScans = try c.decodeIfPresent([InBodyScan].self, forKey: .inBodyScans) ?? []
+        cardioRoutines = try c.decodeIfPresent([CardioRoutine].self, forKey: .cardioRoutines) ?? []
+        cardioSessions = try c.decodeIfPresent([CardioSession].self, forKey: .cardioSessions) ?? []
     }
 }
 

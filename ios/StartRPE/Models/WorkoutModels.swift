@@ -115,6 +115,8 @@ enum ProgressionKind: String, Codable, CaseIterable {
     case beatTheBooks = "beat_the_books"
     case ascendingSets = "ascending_sets"
     case amrapSets = "amrap_sets"
+    case amrapTwoThirds = "amrap_two_thirds"
+    case myorepMatch = "myorep_match"
 
     var badge: String {
         switch self {
@@ -128,6 +130,8 @@ enum ProgressionKind: String, Codable, CaseIterable {
         case .beatTheBooks: return "Beat the Books"
         case .ascendingSets: return "Ascendente / Pump"
         case .amrapSets: return "AMRAP"
+        case .amrapTwoThirds: return "AMRAP + 2/3"
+        case .myorepMatch: return "Myorep Match"
         }
     }
 }
@@ -151,13 +155,18 @@ struct RoutineExercise: Identifiable, Codable, Hashable {
     let id: String
     var exerciseId: String
     var customLabel: String?
+    var section: String? = nil
     var order: Int
     var progression: ProgressionConfig
     var weightIncrement: Double?
     var initialWeightKg: Double?
     var initialWeightLb: Double?
+    var initialRepsPreset: Int? = nil
+    var initialTimeSeconds: Int? = nil
     var restSeconds: Int
     var supersetGroup: String?
+    var rehydrateBefore: Bool? = nil
+    var alternativeProgression: String? = nil
     var isCircuit: Bool = false
     var trackCircuitTime: Bool = false
     var videoUrl: String?

@@ -1,37 +1,60 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct RoutinesView: View {
     @Bindable var store: AppStore
     @State private var showGenerator = false
+    @State private var showAddCardio = false
+    @State private var showBackupImporter = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
-                    Button {
-                        showGenerator = true
-                    } label: {
-                        HStack {
-                            Image(systemName: "sparkles")
-                            Text("Generar Nueva Rutina")
+                    HStack(spacing: 8) {
+                        Button {
+                            showGenerator = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles")
+                                Text("Generar Rutina")
+                            }
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.black)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .background(AppTheme.accentGreen)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.black)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background(AppTheme.accentGreen)
-                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                        Button {
+                            showAddCardio = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "figure.walk")
+                                Text("+ Cardio")
+                            }
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.inkPrimary)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 13)
+                            .background(AppTheme.bgCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.rule, lineWidth: 1))
+                        }
                     }
 
+                    // Rutinas de Fuerza
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Rutinas de \(store.activeProfile.name) (\(store.profileRoutines.count))")
+                        Text("Rutinas de Fuerza · \(store.activeProfile.name) (\(store.profileRoutines.count))")
                             .font(.subheadline.weight(.bold))
                             .foregroundStyle(AppTheme.inkPrimary)
 
                         ForEach(store.profileRoutines) { routine in
+                            let totalExercises = routine.days.reduce(0) { $0 + $1.exercises.count }
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 6) {
                                             Text(routine.name)
                                                 .font(.subheadline.weight(.bold))
@@ -46,14 +69,16 @@ struct RoutinesView: View {
                                                     .clipShape(Capsule())
                                             }
                                         }
-                                        Text("\(routine.days.count) días · \(routine.scheduleNote ?? routine.description ?? "")")
+                                        Text("\(routine.days.count) días · \(totalExercises) ejercicios · \(routine.scheduleNote ?? routine.description ?? "")")
                                             .font(.caption2)
                                             .foregroundStyle(AppTheme.inkSecondary)
+                                            .lineLimit(2)
                                     }
                                     Spacer()
                                     if !routine.active {
                                         Button("Activar") {
                                             store.setActiveRoutine(routine.id)
+                                            store.trainMode = .strength
                                             store.selectedTab = .train
                                         }
                                         .font(.caption2.weight(.bold))
@@ -67,14 +92,97 @@ struct RoutinesView: View {
                             }
                             .padding(12)
                             .background(routine.active ? AppTheme.bgHist : AppTheme.bgChip)
-                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                             .overlay(
-                                RoundedRectangle(cornerRadius: 16)
+                                RoundedRectangle(cornerRadius: 18)
                                     .stroke(routine.active ? AppTheme.accentGreen : AppTheme.rule, lineWidth: 1)
                             )
                         }
                     }
-                    .darkCard()
+                    .darkCard(radius: 25)
+
+                    // Rutinas de Cardio
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Rutinas de Cardio (\(store.profileCardioRoutines.count))")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.inkPrimary)
+                            Spacer()
+                            Button("Entrenar Cardio →") {
+                                store.trainMode = .cardio
+                                store.selectedTab = .train
+                            }
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(AppTheme.accentGreen)
+                        }
+
+                        ForEach(store.profileCardioRoutines) { cardio in
+                            HStack(spacing: 10) {
+                                Image(systemName: cardio.activity.systemImage)
+                                    .font(.title3)
+                                    .foregroundStyle(AppTheme.accentGreen)
+                                    .frame(width: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(cardio.name)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(AppTheme.inkPrimary)
+                                    Text("\(cardio.targetMinutes) min\(cardio.targetHrLabel.map { " · \($0)" } ?? "")\(cardio.intensityNote.map { " · \($0)" } ?? "")")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.inkSecondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                Button {
+                                    store.trainMode = .cardio
+                                    store.selectedTab = .train
+                                } label: {
+                                    Text("Iniciar")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(AppTheme.accentGreen)
+                                        .clipShape(Capsule())
+                                }
+                                Button(role: .destructive) {
+                                    store.deleteCardioRoutine(cardio.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption2)
+                                        .foregroundStyle(AppTheme.inkSecondary)
+                                }
+                            }
+                            .padding(11)
+                            .background(AppTheme.bgChip)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.rule, lineWidth: 1))
+                        }
+                    }
+                    .darkCard(radius: 25)
+
+                    // Importar respaldo de la PWA web
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("¿Ya registraste sesiones en la web?")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(AppTheme.inkPrimary)
+                        Text("Exporta el respaldo JSON desde el ícono de descarga en la PWA web y súbelo aquí para importar tus entrenamientos sin perder progreso.")
+                            .font(.caption2)
+                            .foregroundStyle(AppTheme.inkSecondary)
+                        Button {
+                            showBackupImporter = true
+                        } label: {
+                            Label("Importar respaldo JSON (Web)", systemImage: "square.and.arrow.down")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(AppTheme.accentVioletLight)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(AppTheme.bgChip)
+                                .clipShape(Capsule())
+                                .overlay(Capsule().stroke(AppTheme.rule, lineWidth: 1))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .darkCard(radius: 20)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -88,6 +196,20 @@ struct RoutinesView: View {
             }
             .sheet(isPresented: $showGenerator) {
                 GenerateRoutineSheet(store: store)
+            }
+            .sheet(isPresented: $showAddCardio) {
+                AddCardioRoutineSheet(profileId: store.activeProfile.id) { created in
+                    store.saveCardioRoutine(created)
+                }
+            }
+            .fileImporter(
+                isPresented: $showBackupImporter,
+                allowedContentTypes: [.json],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    store.importWebBackupJSON(from: url)
+                }
             }
         }
     }
