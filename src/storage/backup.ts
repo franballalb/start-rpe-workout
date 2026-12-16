@@ -2,6 +2,7 @@ import { BASE_EXERCISE_CATALOG } from '../data/exerciseCatalog.ts';
 import type {
   AppleWatchWorkout,
   DailyHealthEntry,
+  DietPlan,
   Exercise,
   Profile,
   Routine,
@@ -23,8 +24,8 @@ export interface ImportBackupOptions {
   /** Por defecto: 'replace' si scope === 'all', o 'merge' si scope === 'profile'. */
   mode?: ImportMode;
   /**
-   * En modo 'merge', si es true (default) reemplaza las rutinas, sesiones y registros de salud
-   * de los perfiles incluidos en el respaldo sin tocar los demás perfiles.
+   * En modo 'merge', si es true (default) reemplaza las rutinas, sesiones, planes de dieta y
+   * registros de salud de los perfiles incluidos en el respaldo sin tocar los demás perfiles.
    */
   replaceProfileData?: boolean;
 }
@@ -38,6 +39,7 @@ export interface ImportBackupSummary {
   exercisesImported: number;
   watchWorkoutsImported: number;
   dailyHealthImported: number;
+  dietPlansImported: number;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -85,10 +87,12 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
 
   if (
     typeof parsed.schemaVersion !== 'number' ||
-    (parsed.schemaVersion !== 1 && parsed.schemaVersion !== DB_SCHEMA_VERSION)
+    !Number.isInteger(parsed.schemaVersion) ||
+    parsed.schemaVersion < 1 ||
+    parsed.schemaVersion > DB_SCHEMA_VERSION
   ) {
     errors.push(
-      `Versión de esquema incompatible: se esperaba 1 o ${DB_SCHEMA_VERSION}, se recibió ${String(parsed.schemaVersion)}.`,
+      `Versión de esquema incompatible: se esperaba 1..${DB_SCHEMA_VERSION}, se recibió ${String(parsed.schemaVersion)}.`,
     );
   }
 
@@ -101,7 +105,8 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
     return { ok: false, errors };
   }
 
-  const { profiles, exercises, routines, sessions, watchWorkouts, dailyHealth } = parsed.data;
+  const { profiles, exercises, routines, sessions, watchWorkouts, dailyHealth, dietPlans } =
+    parsed.data;
   if (!Array.isArray(profiles) || profiles.length === 0) {
     errors.push('"data.profiles" debe contener al menos un perfil.');
   }
@@ -120,6 +125,9 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
   if (dailyHealth !== undefined && !Array.isArray(dailyHealth)) {
     errors.push('"data.dailyHealth" debe ser una lista si se incluye.');
   }
+  if (dietPlans !== undefined && !Array.isArray(dietPlans)) {
+    errors.push('"data.dietPlans" debe ser una lista si se incluye.');
+  }
 
   if (errors.length > 0) {
     return { ok: false, errors };
@@ -134,6 +142,9 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
   }
   if (Array.isArray(dailyHealth)) {
     checkUniqueIds(dailyHealth as unknown[], 'dailyHealth', errors);
+  }
+  if (Array.isArray(dietPlans)) {
+    checkUniqueIds(dietPlans as unknown[], 'dietPlans', errors);
   }
 
   for (const rawProfile of profiles as unknown[]) {
@@ -198,6 +209,17 @@ export function validateBackupPayload(input: string | unknown): BackupValidation
     }
   }
 
+  if (Array.isArray(dietPlans)) {
+    for (const rawDiet of dietPlans as unknown[]) {
+      if (!isObject(rawDiet)) continue;
+      if (!isNonEmptyString(rawDiet.profileId) || !profileIds.has(rawDiet.profileId)) {
+        errors.push(
+          `Plan de dieta "${String(rawDiet.id)}" referencia un profileId inexistente: "${String(rawDiet.profileId)}".`,
+        );
+      }
+    }
+  }
+
   if (errors.length > 0) {
     return { ok: false, errors };
   }
@@ -223,6 +245,7 @@ export async function exportAllBackup(
       sessions: snapshot.sessions,
       watchWorkouts: snapshot.watchWorkouts ?? [],
       dailyHealth: snapshot.dailyHealth ?? [],
+      dietPlans: snapshot.dietPlans ?? [],
     },
   };
 }
@@ -237,13 +260,15 @@ export async function exportProfileBackup(
     throw new Error(`No se puede exportar: el perfil "${profileId}" no existe.`);
   }
 
-  const [routines, sessions, watchWorkouts, dailyHealth, allExercises] = await Promise.all([
-    repo.listRoutinesByProfile(profileId),
-    repo.listSessionsByProfile(profileId),
-    repo.listWatchWorkoutsByProfile(profileId),
-    repo.listDailyHealthByProfile(profileId),
-    repo.listExercises(),
-  ]);
+  const [routines, sessions, watchWorkouts, dailyHealth, dietPlans, allExercises] =
+    await Promise.all([
+      repo.listRoutinesByProfile(profileId),
+      repo.listSessionsByProfile(profileId),
+      repo.listWatchWorkoutsByProfile(profileId),
+      repo.listDailyHealthByProfile(profileId),
+      repo.listDietPlansByProfile(profileId),
+      repo.listExercises(),
+    ]);
 
   const referencedExerciseIds = new Set<string>();
   for (const routine of routines) {
@@ -276,6 +301,7 @@ export async function exportProfileBackup(
       sessions,
       watchWorkouts,
       dailyHealth,
+      dietPlans,
     },
   };
 }
@@ -309,6 +335,7 @@ export async function importBackup(
   const mode: ImportMode = options?.mode ?? (payload.scope === 'all' ? 'replace' : 'merge');
   const incomingWatchWorkouts: AppleWatchWorkout[] = payload.data.watchWorkouts ?? [];
   const incomingDailyHealth: DailyHealthEntry[] = payload.data.dailyHealth ?? [];
+  const incomingDietPlans: DietPlan[] = payload.data.dietPlans ?? [];
 
   if (mode === 'replace') {
     const mergedExercises = mergeExercisesWithCatalog([], payload.data.exercises);
@@ -327,6 +354,7 @@ export async function importBackup(
       sessions: payload.data.sessions,
       watchWorkouts: incomingWatchWorkouts,
       dailyHealth: incomingDailyHealth,
+      dietPlans: incomingDietPlans,
     });
 
     return {
@@ -338,6 +366,7 @@ export async function importBackup(
       exercisesImported: payload.data.exercises.length,
       watchWorkoutsImported: incomingWatchWorkouts.length,
       dailyHealthImported: incomingDailyHealth.length,
+      dietPlansImported: incomingDietPlans.length,
     };
   }
 
@@ -385,6 +414,15 @@ export async function importBackup(
     healthMap.set(h.id, h);
   }
 
+  const currentDiets = current.dietPlans ?? [];
+  const keptDiets: DietPlan[] = replaceProfileData
+    ? currentDiets.filter((d) => !importedProfileIds.has(d.profileId))
+    : [...currentDiets];
+  const dietMap = new Map<string, DietPlan>(keptDiets.map((d) => [d.id, d]));
+  for (const d of incomingDietPlans) {
+    dietMap.set(d.id, d);
+  }
+
   const mergedExercises = mergeExercisesWithCatalog(current.exercises, payload.data.exercises);
   const nextProfiles = Array.from(profileMap.values());
   const activeProfileId = nextProfiles.some((p) => p.id === current.activeProfileId)
@@ -400,6 +438,7 @@ export async function importBackup(
     sessions: Array.from(sessionMap.values()),
     watchWorkouts: Array.from(watchMap.values()),
     dailyHealth: Array.from(healthMap.values()),
+    dietPlans: Array.from(dietMap.values()),
   });
 
   return {
@@ -411,5 +450,6 @@ export async function importBackup(
     exercisesImported: payload.data.exercises.length,
     watchWorkoutsImported: incomingWatchWorkouts.length,
     dailyHealthImported: incomingDailyHealth.length,
+    dietPlansImported: incomingDietPlans.length,
   };
 }

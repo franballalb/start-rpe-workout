@@ -7,6 +7,7 @@ import {
 import type {
   AppleWatchWorkout,
   DailyHealthEntry,
+  DietPlan,
   Equipment,
   Exercise,
   MuscleGroup,
@@ -30,6 +31,10 @@ import {
   type ParsedWatchWorkoutDraft,
 } from '../engine/appleHealthImport.ts';
 import { getNextLpWeek } from '../engine/beastSlayerWaves.ts';
+import {
+  createDietaDiciembrePreset,
+  type ParsedDietPlanDraft,
+} from '../engine/dietParser.ts';
 import { computePrScoreboard } from '../engine/prScoreboard.ts';
 import { evaluateProgression } from '../engine/progressionEngine.ts';
 import { getNextRaiderWeek } from '../engine/raiderWaves.ts';
@@ -156,6 +161,7 @@ export class WorkoutRepository {
       const profiles = createInitialProfiles(nowIso);
       const routines = createInitialRoutines(nowIso);
       const exercises = BASE_EXERCISE_CATALOG.map((ex) => ({ ...ex }));
+      const initialDiet = createDietaDiciembrePreset(PROFILE_1_ID, nowIso);
 
       await this.adapter.replaceAll({
         schemaVersion: DB_SCHEMA_VERSION,
@@ -166,7 +172,9 @@ export class WorkoutRepository {
         sessions: [],
         watchWorkouts: [],
         dailyHealth: [],
+        dietPlans: [initialDiet],
       });
+      await this.adapter.setMeta('seededDietP1', true);
       return;
     }
 
@@ -179,6 +187,16 @@ export class WorkoutRepository {
         'exercises',
         missingBase.map((e) => ({ ...e })),
       );
+    }
+
+    // Migración única v2 -> v3: precarga Dieta Diciembre en Perfil 1 si aún no tenía plan nutricional
+    const seededDietP1 = await this.adapter.getMeta<boolean>('seededDietP1');
+    if (!seededDietP1 && existingProfiles.some((p) => p.id === PROFILE_1_ID)) {
+      const p1Diets = await this.listDietPlansByProfile(PROFILE_1_ID);
+      if (p1Diets.length === 0) {
+        await this.adapter.put('dietPlans', createDietaDiciembrePreset(PROFILE_1_ID, nowIso));
+      }
+      await this.adapter.setMeta('seededDietP1', true);
     }
 
     const activeProfileId = await this.adapter.getMeta<string>('activeProfileId');
@@ -276,11 +294,12 @@ export class WorkoutRepository {
     }
 
     // Borrado en cascada aislado al perfil eliminado
-    const [routines, sessions, watchWorkouts, dailyHealth] = await Promise.all([
+    const [routines, sessions, watchWorkouts, dailyHealth, dietPlans] = await Promise.all([
       this.adapter.getAll('routines'),
       this.adapter.getAll('sessions'),
       this.adapter.getAll('watchWorkouts'),
       this.adapter.getAll('dailyHealth'),
+      this.adapter.getAll('dietPlans'),
     ]);
 
     for (const r of routines) {
@@ -301,6 +320,11 @@ export class WorkoutRepository {
     for (const h of dailyHealth) {
       if (h.profileId === profileId) {
         await this.adapter.delete('dailyHealth', h.id);
+      }
+    }
+    for (const d of dietPlans) {
+      if (d.profileId === profileId) {
+        await this.adapter.delete('dietPlans', d.id);
       }
     }
     await this.adapter.delete('profiles', profileId);
@@ -1003,6 +1027,10 @@ export class WorkoutRepository {
       bodyweight: draft.bodyweight ?? existing?.bodyweight,
       bodyweightUnit:
         draft.bodyweight !== undefined ? profile.weightUnit : existing?.bodyweightUnit,
+      completedMealIds: existing?.completedMealIds,
+      completedSupplements: existing?.completedSupplements,
+      waterLiters: existing?.waterLiters,
+      isFreeDay: existing?.isFreeDay,
       sourceName: draft.sourceName ?? existing?.sourceName ?? 'Apple Watch',
       notes: draft.notes ?? existing?.notes,
       updatedAt: nowIso,
@@ -1053,6 +1081,213 @@ export class WorkoutRepository {
       workoutsAutoLinked,
       dailyHealthUpserted,
     };
+  }
+
+  // ==================== PHASE 6B: DIET PDF & NUTRITION ADHERENCE ====================
+
+  async listDietPlansByProfile(profileId: string): Promise<DietPlan[]> {
+    const all = await this.adapter.getAll('dietPlans');
+    return all
+      .filter((d) => d.profileId === profileId)
+      .sort((a, b) => {
+        if (a.active !== b.active) return a.active ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      });
+  }
+
+  async getActiveDietPlan(profileId: string): Promise<DietPlan | undefined> {
+    const plans = await this.listDietPlansByProfile(profileId);
+    return plans.find((p) => p.active) ?? plans[0];
+  }
+
+  async saveDietPlan(
+    profileId: string,
+    draft: ParsedDietPlanDraft,
+    options?: { setActive?: boolean; nowIso?: string },
+  ): Promise<DietPlan> {
+    const profile = await this.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`El perfil "${profileId}" no existe.`);
+    }
+
+    const nowIso = options?.nowIso ?? new Date().toISOString();
+    const shouldActivate = options?.setActive ?? true;
+
+    if (shouldActivate) {
+      const existing = await this.listDietPlansByProfile(profileId);
+      for (const plan of existing) {
+        if (plan.active) {
+          await this.adapter.put('dietPlans', { ...plan, active: false, updatedAt: nowIso });
+        }
+      }
+    }
+
+    const record: DietPlan = {
+      id: generateId('diet'),
+      profileId,
+      name: draft.name.trim() || 'Plan de Alimentación',
+      fileName: draft.fileName,
+      nutritionist: draft.nutritionist,
+      planDate: draft.planDate,
+      durationWeeks: draft.durationWeeks,
+      goalType: draft.goalType,
+      goalLabel: draft.goalLabel,
+      targetCalories: draft.targetCalories,
+      proteinGrams: draft.proteinGrams,
+      carbsGrams: draft.carbsGrams,
+      fatGrams: draft.fatGrams,
+      macrosEstimatedFromEquivalents: draft.macrosEstimatedFromEquivalents,
+      waterTargetLiters: draft.waterTargetLiters ?? 2.5,
+      meals: draft.meals,
+      supplements: draft.supplements,
+      freeFoods: draft.freeFoods,
+      guidelines: draft.guidelines,
+      labStudiesNote: draft.labStudiesNote,
+      anthropometry: draft.anthropometry,
+      rawExtractedText: draft.rawExtractedText,
+      active: shouldActivate,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await this.adapter.put('dietPlans', record);
+    return record;
+  }
+
+  async updateDietPlan(
+    planId: string,
+    patch: Partial<Omit<DietPlan, 'id' | 'profileId' | 'createdAt'>>,
+  ): Promise<DietPlan> {
+    const existing = await this.adapter.getById('dietPlans', planId);
+    if (!existing) {
+      throw new Error(`Plan nutricional "${planId}" no encontrado.`);
+    }
+
+    const updated: DietPlan = {
+      ...existing,
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.adapter.put('dietPlans', updated);
+    return updated;
+  }
+
+  async setActiveDietPlan(profileId: string, planId: string): Promise<DietPlan> {
+    const plans = await this.listDietPlansByProfile(profileId);
+    const target = plans.find((p) => p.id === planId);
+    if (!target) {
+      throw new Error(`El plan nutricional "${planId}" no pertenece a este perfil.`);
+    }
+    const nowIso = new Date().toISOString();
+    for (const plan of plans) {
+      const nextActive = plan.id === planId;
+      if (plan.active !== nextActive) {
+        await this.adapter.put('dietPlans', { ...plan, active: nextActive, updatedAt: nowIso });
+      }
+    }
+    return { ...target, active: true, updatedAt: nowIso };
+  }
+
+  async deleteDietPlan(planId: string): Promise<void> {
+    const existing = await this.adapter.getById('dietPlans', planId);
+    await this.adapter.delete('dietPlans', planId);
+    if (existing?.active) {
+      const remaining = await this.listDietPlansByProfile(existing.profileId);
+      if (remaining.length > 0 && !remaining.some((p) => p.active)) {
+        await this.adapter.put('dietPlans', {
+          ...remaining[0]!,
+          active: true,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    }
+  }
+
+  private async ensureDailyHealthEntry(
+    profileId: string,
+    date: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<DailyHealthEntry> {
+    const existingList = await this.listDailyHealthByProfile(profileId);
+    const existing = existingList.find((h) => h.date === date);
+    if (existing) return existing;
+    return {
+      id: `health:${profileId}:${date}`,
+      profileId,
+      date,
+      sourceName: 'HealthHub',
+      updatedAt: nowIso,
+    };
+  }
+
+  async toggleDailyMeal(
+    profileId: string,
+    date: string,
+    mealId: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<DailyHealthEntry> {
+    const entry = await this.ensureDailyHealthEntry(profileId, date, nowIso);
+    const current = new Set(entry.completedMealIds ?? []);
+    if (current.has(mealId)) current.delete(mealId);
+    else current.add(mealId);
+    const updated: DailyHealthEntry = {
+      ...entry,
+      completedMealIds: Array.from(current),
+      updatedAt: nowIso,
+    };
+    await this.adapter.put('dailyHealth', updated);
+    return updated;
+  }
+
+  async toggleDailySupplement(
+    profileId: string,
+    date: string,
+    supplement: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<DailyHealthEntry> {
+    const entry = await this.ensureDailyHealthEntry(profileId, date, nowIso);
+    const current = new Set(entry.completedSupplements ?? []);
+    if (current.has(supplement)) current.delete(supplement);
+    else current.add(supplement);
+    const updated: DailyHealthEntry = {
+      ...entry,
+      completedSupplements: Array.from(current),
+      updatedAt: nowIso,
+    };
+    await this.adapter.put('dailyHealth', updated);
+    return updated;
+  }
+
+  async setDailyWaterLiters(
+    profileId: string,
+    date: string,
+    waterLiters: number,
+    nowIso = new Date().toISOString(),
+  ): Promise<DailyHealthEntry> {
+    const entry = await this.ensureDailyHealthEntry(profileId, date, nowIso);
+    const safeLiters = Math.max(0, Math.min(10, Number(waterLiters.toFixed(2))));
+    const updated: DailyHealthEntry = {
+      ...entry,
+      waterLiters: safeLiters,
+      updatedAt: nowIso,
+    };
+    await this.adapter.put('dailyHealth', updated);
+    return updated;
+  }
+
+  async toggleDailyFreeDay(
+    profileId: string,
+    date: string,
+    nowIso = new Date().toISOString(),
+  ): Promise<DailyHealthEntry> {
+    const entry = await this.ensureDailyHealthEntry(profileId, date, nowIso);
+    const updated: DailyHealthEntry = {
+      ...entry,
+      isFreeDay: !entry.isFreeDay,
+      updatedAt: nowIso,
+    };
+    await this.adapter.put('dailyHealth', updated);
+    return updated;
   }
 
   // ==================== PROGRESSION & PR INTEGRATION ====================
@@ -1137,16 +1372,25 @@ export class WorkoutRepository {
   // ==================== SNAPSHOT HELPERS ====================
 
   async getSnapshot(): Promise<AppDatabaseSnapshot> {
-    const [profiles, exercises, routines, sessions, watchWorkouts, dailyHealth, activeProfileId] =
-      await Promise.all([
-        this.listProfiles(),
-        this.adapter.getAll('exercises'),
-        this.adapter.getAll('routines'),
-        this.adapter.getAll('sessions'),
-        this.adapter.getAll('watchWorkouts'),
-        this.adapter.getAll('dailyHealth'),
-        this.getActiveProfileId(),
-      ]);
+    const [
+      profiles,
+      exercises,
+      routines,
+      sessions,
+      watchWorkouts,
+      dailyHealth,
+      dietPlans,
+      activeProfileId,
+    ] = await Promise.all([
+      this.listProfiles(),
+      this.adapter.getAll('exercises'),
+      this.adapter.getAll('routines'),
+      this.adapter.getAll('sessions'),
+      this.adapter.getAll('watchWorkouts'),
+      this.adapter.getAll('dailyHealth'),
+      this.adapter.getAll('dietPlans'),
+      this.getActiveProfileId(),
+    ]);
 
     return {
       schemaVersion: DB_SCHEMA_VERSION,
@@ -1157,6 +1401,7 @@ export class WorkoutRepository {
       sessions,
       watchWorkouts,
       dailyHealth,
+      dietPlans,
     };
   }
 

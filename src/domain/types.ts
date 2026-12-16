@@ -444,8 +444,75 @@ export interface DailyHealthEntry {
   activeCalories?: number;
   bodyweight?: number;
   bodyweightUnit?: WeightUnit;
+  /** Fase 6B: adherencia diaria del plan nutricional activo. */
+  completedMealIds?: string[];
+  completedSupplements?: string[];
+  waterLiters?: number;
+  isFreeDay?: boolean;
   sourceName?: string;
   notes?: string;
   updatedAt: string;
 }
+
+// ==================== PHASE 6B: DIET PDF & NUTRITION PLAN ====================
+
+export type DietGoalType = 'fat_loss' | 'maintenance' | 'muscle_gain' | 'recomp';
+
+export interface DietEquivalents {
+  vegetables?: number;
+  fruits?: number;
+  cereals?: number;
+  protein?: number;
+  fats?: number;
+}
+
+export interface DietMeal {
+  id: string;
+  order: number;
+  name: string;
+  timeWindow?: string;
+  equivalents?: DietEquivalents;
+  items: string[];
+  notes?: string;
+}
+
+export interface AnthropometrySnapshot {
+  date?: string;
+  waistCm?: number;
+  quadCm?: number;
+  hipCm?: number;
+  armFlexCm?: number;
+  weightKg?: number;
+  skinfoldsMm?: Record<string, number>;
+}
+
+export interface DietPlan {
+  id: string;
+  profileId: string;
+  name: string;
+  fileName?: string;
+  nutritionist?: string;
+  planDate?: string;
+  durationWeeks?: number;
+  goalType: DietGoalType;
+  goalLabel: string;
+  targetCalories?: number;
+  /** Macros objetivo en gramos (extraídos o estimados de equivalentes SMAE; siempre editables). */
+  proteinGrams?: number;
+  carbsGrams?: number;
+  fatGrams?: number;
+  macrosEstimatedFromEquivalents?: boolean;
+  waterTargetLiters?: number;
+  meals: DietMeal[];
+  supplements: string[];
+  freeFoods?: string[];
+  guidelines?: string[];
+  labStudiesNote?: string;
+  anthropometry?: AnthropometrySnapshot;
+  rawExtractedText?: string;
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 

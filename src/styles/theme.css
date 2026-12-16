@@ -1300,3 +1300,178 @@ body {
   color: var(--accent-green);
 }
 
+/* ==================== PHASE 6B: DIET PDF ==================== */
+
+.health-hub-switch {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 4px;
+}
+
+.health-hub-switch-btn {
+  background: transparent;
+  border: none;
+  border-radius: 12px;
+  padding: 8px 10px;
+  color: var(--ink-secondary);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 150ms ease-out, color 150ms ease-out;
+}
+
+.health-hub-switch-btn.active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-weight: 700;
+}
+
+.macro-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.macro-pill {
+  background: var(--bg-chip-dark);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.macro-pill-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.macro-pill-val.green {
+  color: var(--accent-green);
+}
+
+.macro-pill-lbl {
+  font-size: 10px;
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+}
+
+.diet-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  overflow: hidden;
+  margin-top: 8px;
+}
+
+.diet-progress-fill {
+  height: 100%;
+  background: var(--accent-green);
+  border-radius: 999px;
+  transition: width 200ms ease-out;
+}
+
+.water-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rule);
+}
+
+.diet-meal-card {
+  background: var(--bg-chip-dark);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diet-meal-card.done {
+  border-color: var(--accent-green);
+  background: var(--bg-hist);
+}
+
+.diet-meal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diet-meal-check-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  flex: 1;
+}
+
+.diet-meal-items {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 28px;
+}
+
+.diet-meal-items li {
+  font-size: 11px;
+  color: var(--ink-row);
+  line-height: 1.4;
+}
+
+.smae-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.smae-chip {
+  font-size: 10px;
+  color: var(--ink-muted);
+  background: var(--bg-surface);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.anthro-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.anthro-item {
+  background: var(--bg-btn-dark);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 6px 8px;
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-row);
+}
+
+

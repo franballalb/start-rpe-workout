@@ -9,6 +9,8 @@ import { calculateBackoffWeight } from './domain/rpe.ts';
 import type {
   AppleWatchWorkout,
   DailyHealthEntry,
+  DietGoalType,
+  DietPlan,
   Equipment,
   Exercise,
   MuscleGroup,
@@ -38,6 +40,13 @@ import {
   GYM_BAG_ESSENTIALS,
   VOLUME_SELF_AUDIT_ITEMS,
 } from './engine/beastSlayerWaves.ts';
+import {
+  computeDietAdherence,
+  DIET_GOAL_LABELS,
+  parseDietText,
+  type ParsedDietPlanDraft,
+} from './engine/dietParser.ts';
+import { extractTextFromPdfFile } from './engine/pdfTextExtractor.ts';
 import {
   DURATION_PRESETS,
   EQUIPMENT_PRESETS,
@@ -156,6 +165,7 @@ export function App() {
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [watchWorkouts, setWatchWorkouts] = useState<AppleWatchWorkout[]>([]);
   const [dailyHealth, setDailyHealth] = useState<DailyHealthEntry[]>([]);
+  const [dietPlans, setDietPlans] = useState<DietPlan[]>([]);
   const [prs, setPrs] = useState<PRRecord[]>([]);
   const [selectedDayId, setSelectedDayId] = useState<string>('');
   const [recommendations, setRecommendations] = useState<
@@ -183,7 +193,14 @@ export function App() {
 
   // Modals
   const [modalMode, setModalMode] = useState<
-    'none' | 'backup' | 'settings' | 'new-routine' | 'audit' | 'generate' | 'health-import'
+    | 'none'
+    | 'backup'
+    | 'settings'
+    | 'new-routine'
+    | 'audit'
+    | 'generate'
+    | 'health-import'
+    | 'diet-upload'
   >('none');
   const [backupScope, setBackupScope] = useState<'all' | 'profile'>('all');
   const [backupText, setBackupText] = useState('');
@@ -194,7 +211,8 @@ export function App() {
   const [newRoutineName, setNewRoutineName] = useState('');
   const [newRoutineDay, setNewRoutineDay] = useState('Día 1');
 
-  // Phase 6A: HealthHub import modal state
+  // Phase 6A & 6B: HealthHub + Diet PDF state
+  const [healthHubSection, setHealthHubSection] = useState<'watch' | 'diet'>('watch');
   const [healthModalTab, setHealthModalTab] = useState<'shortcut' | 'file' | 'manual'>('shortcut');
   const [healthImportText, setHealthImportText] = useState('');
   const [healthManualKind, setHealthManualKind] = useState<'sleep' | 'workout'>('sleep');
@@ -213,6 +231,13 @@ export function App() {
   const [manualWatchKcal, setManualWatchKcal] = useState('');
   const [manualWatchAvgHr, setManualWatchAvgHr] = useState('');
   const [manualWatchMaxHr, setManualWatchMaxHr] = useState('');
+
+  // Phase 6B: Diet PDF upload/edit modal state
+  const [dietParsing, setDietParsing] = useState(false);
+  const [dietPasteText, setDietPasteText] = useState('');
+  const [editingDietId, setEditingDietId] = useState<string | null>(null);
+  const [dietDraft, setDietDraft] = useState<ParsedDietPlanDraft | null>(null);
+  const [expandedMealId, setExpandedMealId] = useState<string | null>('meal-1');
 
   // Interactive "Generar Nueva Rutina" wizard state
   const [genDays, setGenDays] = useState<number>(4);
@@ -244,13 +269,15 @@ export function App() {
       repo.getActiveProfileId(),
       repo.listExercises(),
     ]);
-    const [profRoutines, profSessions, profPrs, profWatch, profHealth] = await Promise.all([
-      repo.listRoutinesByProfile(activeId),
-      repo.listSessionsByProfile(activeId),
-      repo.getProfilePrScoreboard(activeId),
-      repo.listWatchWorkoutsByProfile(activeId),
-      repo.listDailyHealthByProfile(activeId),
-    ]);
+    const [profRoutines, profSessions, profPrs, profWatch, profHealth, profDiets] =
+      await Promise.all([
+        repo.listRoutinesByProfile(activeId),
+        repo.listSessionsByProfile(activeId),
+        repo.getProfilePrScoreboard(activeId),
+        repo.listWatchWorkoutsByProfile(activeId),
+        repo.listDailyHealthByProfile(activeId),
+        repo.listDietPlansByProfile(activeId),
+      ]);
 
     setProfiles(allProfiles);
     setActiveProfileId(activeId);
@@ -260,6 +287,7 @@ export function App() {
     setPrs(profPrs);
     setWatchWorkouts(profWatch);
     setDailyHealth(profHealth);
+    setDietPlans(profDiets);
 
     const activeRoutine = profRoutines.find((r) => r.active) ?? profRoutines[0];
     if (activeRoutine && activeRoutine.days.length > 0) {
@@ -759,6 +787,147 @@ export function App() {
         ? `Se vincularon ${linked} entrenamiento(s) del Apple Watch.`
         : 'No se encontraron nuevas sesiones coincidentes por fecha/hora.',
     );
+  };
+
+  const activeDietPlan = useMemo(
+    () => dietPlans.find((p) => p.active) ?? dietPlans[0],
+    [dietPlans],
+  );
+
+  const todayDateKey = extractLocalDateKey(new Date().toISOString());
+
+  const todayHealthEntry = useMemo(
+    () => dailyHealth.find((h) => h.date === todayDateKey),
+    [dailyHealth, todayDateKey],
+  );
+
+  const dietAdherence = useMemo(
+    () => computeDietAdherence(activeDietPlan, todayHealthEntry),
+    [activeDietPlan, todayHealthEntry],
+  );
+
+  const openNewDietModal = () => {
+    setEditingDietId(null);
+    setDietDraft(null);
+    setDietPasteText('');
+    setModalMode('diet-upload');
+  };
+
+  const openEditDietModal = (plan: DietPlan) => {
+    setEditingDietId(plan.id);
+    setDietDraft({
+      name: plan.name,
+      fileName: plan.fileName,
+      nutritionist: plan.nutritionist,
+      planDate: plan.planDate,
+      durationWeeks: plan.durationWeeks,
+      goalType: plan.goalType,
+      goalLabel: plan.goalLabel,
+      targetCalories: plan.targetCalories,
+      proteinGrams: plan.proteinGrams,
+      carbsGrams: plan.carbsGrams,
+      fatGrams: plan.fatGrams,
+      macrosEstimatedFromEquivalents: plan.macrosEstimatedFromEquivalents,
+      waterTargetLiters: plan.waterTargetLiters,
+      meals: plan.meals,
+      supplements: plan.supplements,
+      freeFoods: plan.freeFoods,
+      guidelines: plan.guidelines,
+      labStudiesNote: plan.labStudiesNote,
+      anthropometry: plan.anthropometry,
+      rawExtractedText: plan.rawExtractedText,
+    });
+    setModalMode('diet-upload');
+  };
+
+  const handleDietPdfFile = async (file: File) => {
+    setDietParsing(true);
+    try {
+      const { text, pageCount } = await extractTextFromPdfFile(file);
+      const parsed = parseDietText(text, file.name);
+      setDietDraft(parsed);
+      setEditingDietId(null);
+      if (text.trim().length < 40) {
+        notify(
+          `PDF cargado (${pageCount} pág.) con poco texto seleccionable. Ajusta tus calorías/macros abajo y guarda.`,
+        );
+      } else {
+        notify(
+          `PDF analizado (${pageCount} pág.): ${parsed.meals.length} comidas · ${parsed.targetCalories ?? '—'} kcal.`,
+        );
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'No se pudo leer el archivo PDF.');
+    } finally {
+      setDietParsing(false);
+    }
+  };
+
+  const handleParseDietPaste = () => {
+    if (!dietPasteText.trim()) {
+      notify('Pega el texto de tu plan nutricional o sube un PDF.');
+      return;
+    }
+    const parsed = parseDietText(dietPasteText);
+    setDietDraft(parsed);
+    setEditingDietId(null);
+    notify(`Plan analizado: ${parsed.meals.length} comidas · ${parsed.targetCalories ?? '—'} kcal.`);
+  };
+
+  const handleSaveDietDraft = async () => {
+    if (!activeProfile || !dietDraft) return;
+    if (editingDietId) {
+      await repo.updateDietPlan(editingDietId, {
+        name: dietDraft.name,
+        nutritionist: dietDraft.nutritionist,
+        planDate: dietDraft.planDate,
+        durationWeeks: dietDraft.durationWeeks,
+        goalType: dietDraft.goalType,
+        goalLabel: dietDraft.goalLabel,
+        targetCalories: dietDraft.targetCalories,
+        proteinGrams: dietDraft.proteinGrams,
+        carbsGrams: dietDraft.carbsGrams,
+        fatGrams: dietDraft.fatGrams,
+        macrosEstimatedFromEquivalents: false,
+        waterTargetLiters: dietDraft.waterTargetLiters,
+        meals: dietDraft.meals,
+        supplements: dietDraft.supplements,
+      });
+      notify('Metas del plan nutricional actualizadas.');
+    } else {
+      await repo.saveDietPlan(activeProfile.id, dietDraft, { setActive: true });
+      notify(`Dieta "${dietDraft.name}" guardada en ${activeProfile.name}.`);
+    }
+    await refreshData();
+    setHealthHubSection('diet');
+    setModalMode('none');
+    setDietDraft(null);
+    setEditingDietId(null);
+  };
+
+  const handleToggleMeal = async (mealId: string) => {
+    if (!activeProfile) return;
+    await repo.toggleDailyMeal(activeProfile.id, todayDateKey, mealId);
+    await refreshData();
+  };
+
+  const handleToggleSupplement = async (supp: string) => {
+    if (!activeProfile) return;
+    await repo.toggleDailySupplement(activeProfile.id, todayDateKey, supp);
+    await refreshData();
+  };
+
+  const handleAdjustWater = async (delta: number) => {
+    if (!activeProfile) return;
+    const next = Math.max(0, (todayHealthEntry?.waterLiters ?? 0) + delta);
+    await repo.setDailyWaterLiters(activeProfile.id, todayDateKey, next);
+    await refreshData();
+  };
+
+  const handleToggleFreeDay = async () => {
+    if (!activeProfile) return;
+    await repo.toggleDailyFreeDay(activeProfile.id, todayDateKey);
+    await refreshData();
   };
 
   const handleCloneTemplate = async (kind: 'beast' | 'hybrid' | 'hunter' | 'raider') => {
@@ -1726,31 +1895,56 @@ export function App() {
                 <h1 className="day-title">HealthHub</h1>
                 <p className="day-sub">
                   <span className="status-dot" />
-                  Apple Watch · Sueño · {activeProfile.name}
+                  Apple Watch · Sueño · Dieta · {activeProfile.name}
                 </p>
               </div>
               <button
                 type="button"
                 className="day-link-btn"
-                onClick={() => openHealthImport('shortcut')}
+                onClick={() =>
+                  healthHubSection === 'diet' ? openNewDietModal() : openHealthImport('shortcut')
+                }
               >
-                + Importar Watch
+                {healthHubSection === 'diet' ? '+ Subir PDF' : '+ Importar Watch'}
               </button>
             </div>
 
-            <div className={`health-status-strip status-${healthOverview.sleepStatus}`}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                <span className="health-status-dot" />
-                <div>
-                  <div className="pr-name" style={{ fontSize: 13 }}>
-                    {healthOverview.sleepHeadline}
-                  </div>
-                  <div className="pr-meta">
-                    Fase 6A activa · Próximo: Dieta PDF (6B) y Coach integrado (6C)
+            <div className="health-hub-switch" role="tablist" aria-label="Secciones de HealthHub">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={healthHubSection === 'watch'}
+                className={`health-hub-switch-btn ${healthHubSection === 'watch' ? 'active' : ''}`}
+                onClick={() => setHealthHubSection('watch')}
+              >
+                Watch & Sueño
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={healthHubSection === 'diet'}
+                className={`health-hub-switch-btn ${healthHubSection === 'diet' ? 'active' : ''}`}
+                onClick={() => setHealthHubSection('diet')}
+              >
+                Dieta PDF {activeDietPlan ? `· ${dietAdherence.adherencePct}%` : ''}
+              </button>
+            </div>
+
+            {healthHubSection === 'watch' && (
+              <>
+                <div className={`health-status-strip status-${healthOverview.sleepStatus}`}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span className="health-status-dot" />
+                    <div>
+                      <div className="pr-name" style={{ fontSize: 13 }}>
+                        {healthOverview.sleepHeadline}
+                      </div>
+                      <div className="pr-meta">
+                        Fase 6A + 6B activas · Próximo: Coach integrado (Fase 6C)
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </div>
 
             <div className="health-metric-grid">
               <div className="health-metric-card">
@@ -2034,6 +2228,407 @@ export function App() {
                 ))
               )}
             </div>
+              </>
+            )}
+
+            {healthHubSection === 'diet' && (
+              <>
+                {!activeDietPlan ? (
+                  <div className="list-card">
+                    <div className="guide-block">
+                      <h4>Sube tu plan nutricional en PDF</h4>
+                      <p>
+                        Extraemos calorías, macros (o equivalentes SMAE), tiempos de comida,
+                        suplementos, hidratación y antropometría directamente en tu celular, 100%
+                        privado y offline por perfil.
+                      </p>
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        style={{ marginTop: 8, padding: '9px 14px', fontSize: 12 }}
+                        onClick={openNewDietModal}
+                      >
+                        + Subir dieta en PDF
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="list-card">
+                      <div className="card-top-row">
+                        <div>
+                          <div className="pr-name" style={{ fontSize: 15 }}>
+                            {activeDietPlan.name}
+                          </div>
+                          <div className="pr-meta">
+                            {[
+                              activeDietPlan.goalLabel,
+                              activeDietPlan.durationWeeks
+                                ? `${activeDietPlan.durationWeeks} semanas`
+                                : null,
+                              activeDietPlan.nutritionist,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          style={{ padding: '4px 9px', fontSize: 11 }}
+                          onClick={() => openEditDietModal(activeDietPlan)}
+                        >
+                          Editar metas
+                        </button>
+                      </div>
+
+                      <div className="macro-grid-4">
+                        <div className="macro-pill">
+                          <span className="macro-pill-val green">
+                            {activeDietPlan.targetCalories
+                              ? activeDietPlan.targetCalories.toLocaleString('es-MX')
+                              : '—'}
+                          </span>
+                          <span className="macro-pill-lbl">kcal</span>
+                        </div>
+                        <div className="macro-pill">
+                          <span className="macro-pill-val">
+                            {activeDietPlan.proteinGrams !== undefined
+                              ? `${activeDietPlan.proteinGrams}g`
+                              : '—'}
+                          </span>
+                          <span className="macro-pill-lbl">Prot</span>
+                        </div>
+                        <div className="macro-pill">
+                          <span className="macro-pill-val">
+                            {activeDietPlan.carbsGrams !== undefined
+                              ? `${activeDietPlan.carbsGrams}g`
+                              : '—'}
+                          </span>
+                          <span className="macro-pill-lbl">Carbs</span>
+                        </div>
+                        <div className="macro-pill">
+                          <span className="macro-pill-val">
+                            {activeDietPlan.fatGrams !== undefined
+                              ? `${activeDietPlan.fatGrams}g`
+                              : '—'}
+                          </span>
+                          <span className="macro-pill-lbl">Grasas</span>
+                        </div>
+                      </div>
+
+                      {activeDietPlan.macrosEstimatedFromEquivalents && (
+                        <div className="pr-meta" style={{ marginTop: 6, fontSize: 10 }}>
+                          Macros estimados automáticamente de tu tabla de equivalentes SMAE (puedes
+                          ajustarlos en “Editar metas”).
+                        </div>
+                      )}
+
+                      <div style={{ marginTop: 10 }}>
+                        <div className="card-top-row">
+                          <span className="pr-meta">
+                            Adherencia hoy ({todayDateKey}):{' '}
+                            <strong style={{ color: 'var(--ink-primary)' }}>
+                              {dietAdherence.mealsDone}/{dietAdherence.mealsTotal} comidas ·{' '}
+                              {dietAdherence.supplementsDone}/{dietAdherence.supplementsTotal} supl.
+                            </strong>
+                          </span>
+                          <span
+                            className="pr-name"
+                            style={{ color: 'var(--accent-green)', fontSize: 13 }}
+                          >
+                            {dietAdherence.adherencePct}%
+                          </span>
+                        </div>
+                        <div className="diet-progress-track">
+                          <div
+                            className="diet-progress-fill"
+                            style={{ width: `${dietAdherence.adherencePct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="water-bar">
+                        <div>
+                          <div className="pr-name" style={{ fontSize: 12 }}>
+                            Agua: {dietAdherence.waterLiters.toFixed(1)} /{' '}
+                            {dietAdherence.waterTargetLiters} L
+                          </div>
+                          <div className="pr-meta">Hidratación diaria</div>
+                        </div>
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                          <button
+                            type="button"
+                            className="btn-chip"
+                            style={{ padding: '4px 9px', fontSize: 11 }}
+                            onClick={() => void handleAdjustWater(-0.5)}
+                          >
+                            −0.5L
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-chip"
+                            style={{ padding: '4px 9px', fontSize: 11 }}
+                            onClick={() => void handleAdjustWater(0.5)}
+                          >
+                            +0.5L
+                          </button>
+                          <button
+                            type="button"
+                            className={`wizard-chip ${dietAdherence.isFreeDay ? 'selected-violet' : ''}`}
+                            style={{ padding: '4px 9px', fontSize: 10 }}
+                            onClick={() => void handleToggleFreeDay()}
+                          >
+                            {dietAdherence.isFreeDay ? '✓ Día libre' : 'Día libre'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {activeDietPlan.meals.length > 0 && (
+                      <div className="list-card">
+                        <div className="card-top-row" style={{ marginBottom: 6 }}>
+                          <h2 className="card-title-sm">Comidas de hoy</h2>
+                          <span className="pr-meta">Toca para marcar completada</span>
+                        </div>
+                        {activeDietPlan.meals.map((meal) => {
+                          const isDone = (todayHealthEntry?.completedMealIds ?? []).includes(
+                            meal.id,
+                          );
+                          const isExpanded = expandedMealId === meal.id;
+                          const eq = meal.equivalents;
+                          const smaeBadges = eq
+                            ? [
+                                eq.vegetables ? `${eq.vegetables}V` : null,
+                                eq.fruits ? `${eq.fruits}F` : null,
+                                eq.cereals ? `${eq.cereals}C` : null,
+                                eq.protein ? `${eq.protein}P` : null,
+                                eq.fats ? `${eq.fats}G` : null,
+                              ].filter((x): x is string => Boolean(x))
+                            : [];
+
+                          return (
+                            <div key={meal.id} className={`diet-meal-card ${isDone ? 'done' : ''}`}>
+                              <div className="diet-meal-header">
+                                <button
+                                  type="button"
+                                  className="diet-meal-check-btn"
+                                  onClick={() => void handleToggleMeal(meal.id)}
+                                >
+                                  <span
+                                    className="audit-check"
+                                    style={
+                                      isDone
+                                        ? {
+                                            background: 'var(--accent-green)',
+                                            borderColor: 'var(--accent-green)',
+                                            color: '#000',
+                                            fontWeight: 700,
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    {isDone ? '✓' : ''}
+                                  </span>
+                                  <div>
+                                    <div className="pr-name">
+                                      {meal.name}
+                                      {meal.timeWindow ? ` · ${meal.timeWindow}` : ''}
+                                    </div>
+                                    {smaeBadges.length > 0 && (
+                                      <div className="smae-row">
+                                        {smaeBadges.map((b) => (
+                                          <span key={b} className="smae-chip">
+                                            {b}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn-chip"
+                                  style={{ padding: '3px 8px', fontSize: 10 }}
+                                  onClick={() =>
+                                    setExpandedMealId((prev) =>
+                                      prev === meal.id ? null : meal.id,
+                                    )
+                                  }
+                                >
+                                  {isExpanded ? 'Ocultar' : 'Ver menú'}
+                                </button>
+                              </div>
+
+                              {isExpanded && meal.items.length > 0 && (
+                                <ul className="diet-meal-items">
+                                  {meal.items.map((item, idx) => (
+                                    <li key={idx}>• {item}</li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {activeDietPlan.supplements.length > 0 && (
+                      <div className="list-card">
+                        <div className="card-top-row" style={{ marginBottom: 6 }}>
+                          <h2 className="card-title-sm">Suplementos del día</h2>
+                          <span className="pr-meta">
+                            {dietAdherence.supplementsDone}/{dietAdherence.supplementsTotal}
+                          </span>
+                        </div>
+                        <div className="wizard-chips">
+                          {activeDietPlan.supplements.map((supp) => {
+                            const taken = (todayHealthEntry?.completedSupplements ?? []).includes(
+                              supp,
+                            );
+                            return (
+                              <button
+                                key={supp}
+                                type="button"
+                                className={`wizard-chip ${taken ? 'selected' : ''}`}
+                                onClick={() => void handleToggleSupplement(supp)}
+                              >
+                                {taken ? '✓ ' : ''}
+                                {supp}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {(activeDietPlan.freeFoods?.length ||
+                      activeDietPlan.guidelines?.length ||
+                      activeDietPlan.labStudiesNote ||
+                      activeDietPlan.anthropometry) && (
+                      <div className="list-card">
+                        <h2 className="card-title-sm" style={{ marginBottom: 4 }}>
+                          Detalles del plan y antropometría
+                        </h2>
+                        {activeDietPlan.labStudiesNote && (
+                          <div className="guide-block">
+                            <h4>Estudios clínicos</h4>
+                            <p>{activeDietPlan.labStudiesNote}</p>
+                          </div>
+                        )}
+                        {activeDietPlan.freeFoods && activeDietPlan.freeFoods.length > 0 && (
+                          <div className="guide-block">
+                            <h4>Alimentos y snacks libres</h4>
+                            {activeDietPlan.freeFoods.map((f, i) => (
+                              <p key={i}>• {f}</p>
+                            ))}
+                          </div>
+                        )}
+                        {activeDietPlan.guidelines && activeDietPlan.guidelines.length > 0 && (
+                          <div className="guide-block">
+                            <h4>Indicaciones</h4>
+                            {activeDietPlan.guidelines.map((g, i) => (
+                              <p key={i}>• {g}</p>
+                            ))}
+                          </div>
+                        )}
+                        {activeDietPlan.anthropometry && (
+                          <div className="guide-block">
+                            <h4>
+                              Antropometría
+                              {activeDietPlan.anthropometry.date
+                                ? ` (${activeDietPlan.anthropometry.date})`
+                                : ''}
+                            </h4>
+                            <div className="anthro-grid">
+                              {activeDietPlan.anthropometry.waistCm !== undefined && (
+                                <div className="anthro-item">
+                                  <span>Cintura</span>
+                                  <strong>{activeDietPlan.anthropometry.waistCm} cm</strong>
+                                </div>
+                              )}
+                              {activeDietPlan.anthropometry.quadCm !== undefined && (
+                                <div className="anthro-item">
+                                  <span>Cuádriceps</span>
+                                  <strong>{activeDietPlan.anthropometry.quadCm} cm</strong>
+                                </div>
+                              )}
+                              {activeDietPlan.anthropometry.skinfoldsMm &&
+                                Object.entries(activeDietPlan.anthropometry.skinfoldsMm).map(
+                                  ([k, v]) => (
+                                    <div key={k} className="anthro-item">
+                                      <span>{k}</span>
+                                      <strong>{v} mm</strong>
+                                    </div>
+                                  ),
+                                )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="list-card">
+                      <div className="card-top-row" style={{ marginBottom: 4 }}>
+                        <h2 className="card-title-sm">Planes guardados ({dietPlans.length})</h2>
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          style={{ padding: '4px 9px', fontSize: 11 }}
+                          onClick={openNewDietModal}
+                        >
+                          + Nuevo PDF
+                        </button>
+                      </div>
+                      {dietPlans.map((plan) => (
+                        <div key={plan.id} className="routine-item">
+                          <div>
+                            <div className="pr-name">
+                              {plan.name}
+                              {plan.active ? ' · Activa' : ''}
+                            </div>
+                            <div className="pr-meta">
+                              {plan.targetCalories ? `${plan.targetCalories} kcal · ` : ''}
+                              {plan.meals.length} comidas
+                              {plan.planDate ? ` · ${plan.planDate}` : ''}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            {!plan.active && (
+                              <button
+                                type="button"
+                                className="btn-chip"
+                                style={{ padding: '4px 8px', fontSize: 10 }}
+                                onClick={() =>
+                                  void (async () => {
+                                    await repo.setActiveDietPlan(activeProfile.id, plan.id);
+                                    await refreshData();
+                                  })()
+                                }
+                              >
+                                Activar
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="del-btn"
+                              onClick={() =>
+                                void (async () => {
+                                  await repo.deleteDietPlan(plan.id);
+                                  await refreshData();
+                                })()
+                              }
+                            >
+                              ×
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
           </section>
         )}
 
@@ -2160,7 +2755,11 @@ export function App() {
                         ? 'Generar Nueva Rutina'
                         : modalMode === 'health-import'
                           ? 'Importar Apple Watch y Sueño'
-                          : 'Nueva rutina'}
+                          : modalMode === 'diet-upload'
+                            ? editingDietId
+                              ? 'Editar metas de dieta'
+                              : 'Subir Dieta en PDF'
+                            : 'Nueva rutina'}
               </h3>
               <button
                 type="button"
@@ -2170,6 +2769,211 @@ export function App() {
                 ×
               </button>
             </div>
+
+            {modalMode === 'diet-upload' && (
+              <>
+                {!dietDraft ? (
+                  <>
+                    <div className="guide-block">
+                      <h4>Lectura 100% privada y local en tu celular</h4>
+                      <p>
+                        Sube el PDF de tu nutriólogo (ej. <code>Dieta_Diciembre.pdf</code>).
+                        Detectamos automáticamente calorías, objetivo, tabla de equivalentes SMAE o
+                        macros, comidas, suplementos, agua y antropometría.
+                      </p>
+                    </div>
+
+                    <div className="field-group" style={{ marginTop: 10 }}>
+                      <label className="field-label">
+                        {dietParsing ? 'Leyendo PDF...' : 'Seleccionar archivo PDF'}
+                      </label>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf"
+                        className="field-input"
+                        disabled={dietParsing}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            void handleDietPdfFile(file);
+                          }
+                        }}
+                      />
+                    </div>
+
+                    <div className="field-group" style={{ marginTop: 10 }}>
+                      <label className="field-label">
+                        O pega el texto de tu dieta (WhatsApp / Notas / PDF)
+                      </label>
+                      <textarea
+                        className="backup-textarea"
+                        rows={5}
+                        placeholder="Ej. Objetivo: Control de grasa 2,150 kcal · Desayuno: ..."
+                        value={dietPasteText}
+                        onChange={(e) => setDietPasteText(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="modal-actions">
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        disabled={dietParsing}
+                        onClick={handleParseDietPaste}
+                      >
+                        Analizar texto
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="field-group">
+                      <label className="field-label">Nombre del plan</label>
+                      <input
+                        className="field-input"
+                        value={dietDraft.name}
+                        onChange={(e) =>
+                          setDietDraft({ ...dietDraft, name: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div className="health-form-grid" style={{ marginTop: 8 }}>
+                      <div className="field-group">
+                        <label className="field-label">Objetivo</label>
+                        <select
+                          className="field-input"
+                          value={dietDraft.goalType}
+                          onChange={(e) => {
+                            const nextGoal = e.target.value as DietGoalType;
+                            setDietDraft({
+                              ...dietDraft,
+                              goalType: nextGoal,
+                              goalLabel: DIET_GOAL_LABELS[nextGoal],
+                            });
+                          }}
+                        >
+                          {(Object.entries(DIET_GOAL_LABELS) as [DietGoalType, string][]).map(
+                            ([k, lbl]) => (
+                              <option key={k} value={k}>
+                                {lbl}
+                              </option>
+                            ),
+                          )}
+                        </select>
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label">Calorías (kcal)</label>
+                        <input
+                          type="number"
+                          className="field-input"
+                          value={dietDraft.targetCalories ?? ''}
+                          onChange={(e) =>
+                            setDietDraft({
+                              ...dietDraft,
+                              targetCalories: e.target.value ? Number(e.target.value) : undefined,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label">Proteína (g)</label>
+                        <input
+                          type="number"
+                          className="field-input"
+                          value={dietDraft.proteinGrams ?? ''}
+                          onChange={(e) =>
+                            setDietDraft({
+                              ...dietDraft,
+                              proteinGrams: e.target.value ? Number(e.target.value) : undefined,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label">Carbohidratos (g)</label>
+                        <input
+                          type="number"
+                          className="field-input"
+                          value={dietDraft.carbsGrams ?? ''}
+                          onChange={(e) =>
+                            setDietDraft({
+                              ...dietDraft,
+                              carbsGrams: e.target.value ? Number(e.target.value) : undefined,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label">Grasas (g)</label>
+                        <input
+                          type="number"
+                          className="field-input"
+                          value={dietDraft.fatGrams ?? ''}
+                          onChange={(e) =>
+                            setDietDraft({
+                              ...dietDraft,
+                              fatGrams: e.target.value ? Number(e.target.value) : undefined,
+                            })
+                          }
+                        />
+                      </div>
+
+                      <div className="field-group">
+                        <label className="field-label">Agua diaria (L)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          className="field-input"
+                          value={dietDraft.waterTargetLiters ?? 2.5}
+                          onChange={(e) =>
+                            setDietDraft({
+                              ...dietDraft,
+                              waterTargetLiters: e.target.value ? Number(e.target.value) : 2.5,
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="guide-block" style={{ marginTop: 10 }}>
+                      <h4>Resumen detectado</h4>
+                      <p>
+                        {dietDraft.meals.length} tiempos de comida · {dietDraft.supplements.length}{' '}
+                        suplementos
+                        {dietDraft.anthropometry?.waistCm
+                          ? ` · Cintura ${dietDraft.anthropometry.waistCm} cm`
+                          : ''}
+                      </p>
+                    </div>
+
+                    <div className="modal-actions" style={{ display: 'flex', gap: 8 }}>
+                      {!editingDietId && (
+                        <button
+                          type="button"
+                          className="btn-chip"
+                          onClick={() => setDietDraft(null)}
+                        >
+                          Cambiar PDF
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-primary-green"
+                        style={{ flex: 1 }}
+                        onClick={() => void handleSaveDietDraft()}
+                      >
+                        {editingDietId ? 'Guardar cambios' : 'Guardar y activar dieta'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
 
             {modalMode === 'health-import' && (
               <>

@@ -84,6 +84,10 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
           healthStore.createIndex('profileId', 'profileId', { unique: false });
           healthStore.createIndex('date', 'date', { unique: false });
         }
+        if (!db.objectStoreNames.contains('dietPlans')) {
+          const dietStore = db.createObjectStore('dietPlans', { keyPath: 'id' });
+          dietStore.createIndex('profileId', 'profileId', { unique: false });
+        }
       };
 
       request.onsuccess = () => resolve(request.result);
@@ -165,7 +169,16 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
   async replaceAll(snapshot: AppDatabaseSnapshot): Promise<void> {
     const db = await this.openDb();
     const tx = db.transaction(
-      ['profiles', 'exercises', 'routines', 'sessions', 'watchWorkouts', 'dailyHealth', META_STORE],
+      [
+        'profiles',
+        'exercises',
+        'routines',
+        'sessions',
+        'watchWorkouts',
+        'dailyHealth',
+        'dietPlans',
+        META_STORE,
+      ],
       'readwrite',
     );
 
@@ -175,6 +188,7 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
     const sessionsStore = tx.objectStore('sessions');
     const watchStore = tx.objectStore('watchWorkouts');
     const healthStore = tx.objectStore('dailyHealth');
+    const dietStore = tx.objectStore('dietPlans');
     const metaStore = tx.objectStore(META_STORE);
 
     profilesStore.clear();
@@ -183,6 +197,7 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
     sessionsStore.clear();
     watchStore.clear();
     healthStore.clear();
+    dietStore.clear();
 
     for (const p of snapshot.profiles) profilesStore.put(p);
     for (const e of snapshot.exercises) exercisesStore.put(e);
@@ -190,6 +205,7 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
     for (const s of snapshot.sessions) sessionsStore.put(s);
     for (const w of snapshot.watchWorkouts ?? []) watchStore.put(w);
     for (const h of snapshot.dailyHealth ?? []) healthStore.put(h);
+    for (const d of snapshot.dietPlans ?? []) dietStore.put(d);
 
     metaStore.put({ key: 'schemaVersion', value: snapshot.schemaVersion });
     metaStore.put({ key: 'activeProfileId', value: snapshot.activeProfileId });
