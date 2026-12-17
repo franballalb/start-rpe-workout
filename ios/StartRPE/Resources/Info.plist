@@ -24,6 +24,8 @@
 	<string>START RPE lee tus entrenamientos del Apple Watch, sueño, HRV, frecuencia cardiaca en reposo y pasos para vincular tus sesiones y calcular tu Recuperación, Sueño, Esfuerzo y recomendaciones.</string>
 	<key>NSHealthUpdateUsageDescription</key>
 	<string>START RPE puede guardar sesiones de entrenamiento de fuerza registradas en la app dentro de Apple Salud si lo autorizas.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>START RPE usa la cámara de tu iPhone para escanear códigos de barras de alimentos y calcular su impacto en tu dieta diaria.</string>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UIRequiredDeviceCapabilities</key>

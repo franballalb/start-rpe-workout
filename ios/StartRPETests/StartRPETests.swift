@@ -462,4 +462,62 @@ final class StartRPETests: XCTestCase {
         XCTAssertNotNil(overReb.suggestedZone2Minutes)
         XCTAssertNotNil(overReb.softRecoveryTip)
     }
+
+    func testOpenFoodFactsParsingLabelOCRAndMexicanCatalog() throws {
+        // 1. Catálogo offline mexicano completo (60+ platillos y todas las categorías)
+        XCTAssertGreaterThanOrEqual(DietRebalanceEngine.quickPresets.count, 60)
+        let categories = Set(DietRebalanceEngine.quickPresets.map(\.category))
+        XCTAssertEqual(categories.count, ExtraFoodCategory.allCases.count)
+
+        // 2. Open Food Facts JSON válido (por porción + por 100g)
+        let validJson = """
+        {
+          "status": 1,
+          "product": {
+            "code": "7501032398644",
+            "product_name_es": "Yoghurt Griego Oikos Natural",
+            "brands": "Danone, Oikos",
+            "serving_size": "150 g",
+            "nutriments": {
+              "energy-kcal_serving": 132,
+              "proteins_serving": 13.5,
+              "carbohydrates_serving": 12.0,
+              "fat_serving": 3.2,
+              "energy-kcal_100g": 88,
+              "proteins_100g": 9.0,
+              "carbohydrates_100g": 8.0,
+              "fat_100g": 2.1
+            }
+          }
+        }
+        """
+        let parsed = OpenFoodFactsService.parseSingleProductResponse(data: Data(validJson.utf8))
+        XCTAssertNotNil(parsed)
+        XCTAssertEqual(parsed?.calories, 132)
+        XCTAssertEqual(parsed?.proteinGrams, 14)
+        XCTAssertEqual(parsed?.carbsGrams, 12)
+        XCTAssertEqual(parsed?.fatGrams, 3)
+        XCTAssertEqual(parsed?.caloriesPer100g, 88)
+
+        // status: 0 con HTTP 200 debe devolverse nil
+        let notFoundJson = #"{"status": 0, "status_verbose": "product not found"}"#
+        XCTAssertNil(OpenFoodFactsService.parseSingleProductResponse(data: Data(notFoundJson.utf8)))
+
+        // 3. OCR de Declaración Nutrimental mexicana (NOM-051)
+        let labelText = """
+        DECLARACIÓN NUTRIMENTAL
+        Tamaño de porción: 1 barra (50 g)
+        Contenido energético  880 kJ (210 kcal)
+        Proteínas  15.2 g
+        Grasas totales  7.4 g
+        Grasas saturadas  2.1 g
+        Hidratos de carbono disponibles  20.5 g
+        Azúcares  3.0 g
+        """
+        let labelRes = try OpenFoodFactsService.parseNutritionLabelText(labelText)
+        XCTAssertEqual(labelRes.calories, 210)
+        XCTAssertEqual(labelRes.proteinGrams, 15)
+        XCTAssertEqual(labelRes.carbsGrams, 21)
+        XCTAssertEqual(labelRes.fatGrams, 7)
+    }
 }

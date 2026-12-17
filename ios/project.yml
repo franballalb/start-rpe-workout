@@ -36,6 +36,7 @@ targets:
           - UIInterfaceOrientationPortrait
         NSHealthShareUsageDescription: "START RPE lee tus entrenamientos del Apple Watch, sueño, HRV, frecuencia cardiaca en reposo y pasos para vincular tus sesiones y calcular tu Recuperación, Sueño, Esfuerzo y recomendaciones."
         NSHealthUpdateUsageDescription: "START RPE puede guardar sesiones de entrenamiento de fuerza registradas en la app dentro de Apple Salud si lo autorizas."
+        NSCameraUsageDescription: "START RPE usa la cámara de tu iPhone para escanear códigos de barras de alimentos y calcular su impacto en tu dieta diaria."
         UIRequiredDeviceCapabilities:
           - healthkit
     entitlements:

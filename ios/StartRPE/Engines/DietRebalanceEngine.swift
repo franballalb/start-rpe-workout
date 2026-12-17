@@ -60,9 +60,21 @@ struct DietRebalanceReport {
     let softRecoveryTip: String?
 }
 
+enum ExtraFoodCategory: String, CaseIterable, Identifiable {
+    case taqueria = "Taquería"
+    case restaurantes = "Restaurantes"
+    case cafePan = "Café y Pan"
+    case snacks = "Snacks / OXXO"
+    case bebidas = "Bebidas"
+
+    var id: String { rawValue }
+}
+
 struct ExtraFoodPreset: Identifiable, Hashable {
     let id: String
+    let category: ExtraFoodCategory
     let name: String
+    let portionHint: String
     let calories: Int
     let proteinGrams: Int
     let carbsGrams: Int
@@ -70,18 +82,79 @@ struct ExtraFoodPreset: Identifiable, Hashable {
 }
 
 enum DietRebalanceEngine {
-    /// Presets cotidianos en México (100% editables antes de guardar).
+    /// Catálogo mexicano offline (62 platillos cotidianos por pieza o porción visual SMAE / FatSecret MX).
     static let quickPresets: [ExtraFoodPreset] = [
-        ExtraFoodPreset(id: "tacos-pastor", name: "Tacos al pastor (3 pzs)", calories: 420, proteinGrams: 24, carbsGrams: 38, fatGrams: 18),
-        ExtraFoodPreset(id: "latte", name: "Latte / Capuchino entero", calories: 180, proteinGrams: 8, carbsGrams: 18, fatGrams: 8),
-        ExtraFoodPreset(id: "pan-dulce", name: "Pan dulce / Galleta", calories: 310, proteinGrams: 5, carbsGrams: 45, fatGrams: 12),
-        ExtraFoodPreset(id: "burger", name: "Hamburguesa sencilla", calories: 580, proteinGrams: 28, carbsGrams: 44, fatGrams: 32),
-        ExtraFoodPreset(id: "pizza", name: "Pizza (2 rebanadas)", calories: 540, proteinGrams: 22, carbsGrams: 58, fatGrams: 24),
-        ExtraFoodPreset(id: "cerveza", name: "Cerveza (1 lata 355 ml)", calories: 145, proteinGrams: 1, carbsGrams: 12, fatGrams: 0),
-        ExtraFoodPreset(id: "sushi", name: "Sushi roll (10 pzs)", calories: 460, proteinGrams: 20, carbsGrams: 62, fatGrams: 14),
-        ExtraFoodPreset(id: "helado", name: "Helado / Postre", calories: 280, proteinGrams: 4, carbsGrams: 36, fatGrams: 14),
-        ExtraFoodPreset(id: "papas", name: "Papas fritas medianas", calories: 340, proteinGrams: 4, carbsGrams: 42, fatGrams: 17),
-        ExtraFoodPreset(id: "proteina-extra", name: "Scoop proteína extra", calories: 125, proteinGrams: 25, carbsGrams: 3, fatGrams: 1),
+        // MARK: Taquería y Antojitos
+        ExtraFoodPreset(id: "taco-pastor-1", category: .taqueria, name: "Taco al pastor", portionHint: "1 pieza", calories: 145, proteinGrams: 8, carbsGrams: 13, fatGrams: 6),
+        ExtraFoodPreset(id: "taco-pastor-3", category: .taqueria, name: "Tacos al pastor (3 pzs)", portionHint: "3 piezas", calories: 435, proteinGrams: 24, carbsGrams: 39, fatGrams: 18),
+        ExtraFoodPreset(id: "taco-asada-1", category: .taqueria, name: "Taco de carne asada", portionHint: "1 pieza", calories: 155, proteinGrams: 11, carbsGrams: 13, fatGrams: 6),
+        ExtraFoodPreset(id: "taco-suadero-1", category: .taqueria, name: "Taco de suadero / carnitas", portionHint: "1 pieza", calories: 185, proteinGrams: 9, carbsGrams: 13, fatGrams: 10),
+        ExtraFoodPreset(id: "taco-barbacoa-1", category: .taqueria, name: "Taco de barbacoa / birria", portionHint: "1 pieza", calories: 175, proteinGrams: 11, carbsGrams: 13, fatGrams: 8),
+        ExtraFoodPreset(id: "taco-pescado-1", category: .taqueria, name: "Taco de pescado capeado", portionHint: "1 pieza", calories: 220, proteinGrams: 11, carbsGrams: 20, fatGrams: 11),
+        ExtraFoodPreset(id: "gringa-pastor", category: .taqueria, name: "Gringa al pastor", portionHint: "1 pieza (harina + queso)", calories: 390, proteinGrams: 20, carbsGrams: 28, fatGrams: 22),
+        ExtraFoodPreset(id: "quesadilla-comal", category: .taqueria, name: "Quesadilla de queso (comal)", portionHint: "1 pieza", calories: 210, proteinGrams: 9, carbsGrams: 18, fatGrams: 11),
+        ExtraFoodPreset(id: "quesadilla-frita", category: .taqueria, name: "Quesadilla frita / Gordita", portionHint: "1 pieza", calories: 330, proteinGrams: 10, carbsGrams: 28, fatGrams: 19),
+        ExtraFoodPreset(id: "chilaquiles-pollo", category: .taqueria, name: "Chilaquiles con pollo y crema", portionHint: "1 plato mediano", calories: 560, proteinGrams: 28, carbsGrams: 52, fatGrams: 26),
+        ExtraFoodPreset(id: "chilaquiles-huevo", category: .taqueria, name: "Chilaquiles con 2 huevos", portionHint: "1 plato mediano", calories: 530, proteinGrams: 20, carbsGrams: 50, fatGrams: 27),
+        ExtraFoodPreset(id: "enchiladas-suizas", category: .taqueria, name: "Enchiladas suizas (3 pzs)", portionHint: "1 orden", calories: 590, proteinGrams: 29, carbsGrams: 46, fatGrams: 32),
+        ExtraFoodPreset(id: "pozole", category: .taqueria, name: "Pozole rojo/blanco con carne", portionHint: "1 plato grande", calories: 420, proteinGrams: 28, carbsGrams: 44, fatGrams: 14),
+        ExtraFoodPreset(id: "tamal", category: .taqueria, name: "Tamal verde / rojo / dulce", portionHint: "1 pieza", calories: 350, proteinGrams: 9, carbsGrams: 40, fatGrams: 17),
+        ExtraFoodPreset(id: "torta-milanesa", category: .taqueria, name: "Torta de milanesa / pierna", portionHint: "1 pieza completa", calories: 640, proteinGrams: 32, carbsGrams: 64, fatGrams: 28),
+        ExtraFoodPreset(id: "molletes", category: .taqueria, name: "Molletes con queso y frijol", portionHint: "2 mitades", calories: 410, proteinGrams: 16, carbsGrams: 48, fatGrams: 16),
+        ExtraFoodPreset(id: "burrito-asada", category: .taqueria, name: "Burrito de asada / pollo", portionHint: "1 pieza grande", calories: 560, proteinGrams: 30, carbsGrams: 56, fatGrams: 23),
+
+        // MARK: Restaurantes y Fast Food
+        ExtraFoodPreset(id: "burger-sencilla", category: .restaurantes, name: "Hamburguesa sencilla c/queso", portionHint: "1 pieza", calories: 560, proteinGrams: 28, carbsGrams: 44, fatGrams: 30),
+        ExtraFoodPreset(id: "burger-doble", category: .restaurantes, name: "Hamburguesa doble c/tocino", portionHint: "1 pieza", calories: 820, proteinGrams: 44, carbsGrams: 48, fatGrams: 49),
+        ExtraFoodPreset(id: "papas-medianas", category: .restaurantes, name: "Papas fritas medianas", portionHint: "1 orden (~115 g)", calories: 340, proteinGrams: 4, carbsGrams: 43, fatGrams: 17),
+        ExtraFoodPreset(id: "pizza-1", category: .restaurantes, name: "Pizza pepperoni / queso", portionHint: "1 rebanada grande", calories: 280, proteinGrams: 12, carbsGrams: 30, fatGrams: 12),
+        ExtraFoodPreset(id: "alitas-6", category: .restaurantes, name: "Alitas BBQ / Buffalo (6 pzs)", portionHint: "6 piezas", calories: 490, proteinGrams: 36, carbsGrams: 14, fatGrams: 32),
+        ExtraFoodPreset(id: "boneless-6", category: .restaurantes, name: "Boneless empanizados (6 pzs)", portionHint: "6 piezas + salsa", calories: 540, proteinGrams: 30, carbsGrams: 38, fatGrams: 29),
+        ExtraFoodPreset(id: "sushi-natural", category: .restaurantes, name: "Sushi roll natural (10 pzs)", portionHint: "1 rollo sin empanizar", calories: 390, proteinGrams: 19, carbsGrams: 56, fatGrams: 9),
+        ExtraFoodPreset(id: "sushi-empanizado", category: .restaurantes, name: "Sushi roll empanizado (10 pzs)", portionHint: "1 rollo c/philadelphia", calories: 540, proteinGrams: 20, carbsGrams: 64, fatGrams: 22),
+        ExtraFoodPreset(id: "ramen", category: .restaurantes, name: "Ramen con cerdo/pollo y huevo", portionHint: "1 bowl completo", calories: 620, proteinGrams: 30, carbsGrams: 68, fatGrams: 24),
+        ExtraFoodPreset(id: "subway-15", category: .restaurantes, name: "Subway 15 cm pollo / pavo", portionHint: "15 cm sin aderezo cremoso", calories: 340, proteinGrams: 24, carbsGrams: 44, fatGrams: 7),
+        ExtraFoodPreset(id: "ensalada-cesar", category: .restaurantes, name: "Ensalada César con pollo", portionHint: "1 plato c/aderezo", calories: 440, proteinGrams: 32, carbsGrams: 18, fatGrams: 26),
+        ExtraFoodPreset(id: "pasta-alfredo", category: .restaurantes, name: "Pasta Alfredo / Boloñesa", portionHint: "1 plato restaurante", calories: 650, proteinGrams: 24, carbsGrams: 74, fatGrams: 28),
+        ExtraFoodPreset(id: "corte-arrachera", category: .restaurantes, name: "Arrachera / Rib Eye asado", portionHint: "200 g cocidos", calories: 460, proteinGrams: 48, carbsGrams: 2, fatGrams: 28),
+        ExtraFoodPreset(id: "ceviche-aguachile", category: .restaurantes, name: "Ceviche / Aguachile (c/2 tostadas)", portionHint: "1 orden", calories: 320, proteinGrams: 28, carbsGrams: 28, fatGrams: 10),
+        ExtraFoodPreset(id: "hotdog", category: .restaurantes, name: "Hot dog con tocino y aderezos", portionHint: "1 pieza", calories: 380, proteinGrams: 13, carbsGrams: 32, fatGrams: 22),
+
+        // MARK: Cafetería y Panadería
+        ExtraFoodPreset(id: "latte-entera", category: .cafePan, name: "Latte / Capuchino leche entera", portionHint: "Grande 470 ml", calories: 190, proteinGrams: 9, carbsGrams: 18, fatGrams: 9),
+        ExtraFoodPreset(id: "latte-almendra", category: .cafePan, name: "Latte leche almendra / light", portionHint: "Grande 470 ml", calories: 95, proteinGrams: 4, carbsGrams: 10, fatGrams: 4),
+        ExtraFoodPreset(id: "frappuccino", category: .cafePan, name: "Frappuccino / Mocha con crema", portionHint: "Grande 470 ml", calories: 380, proteinGrams: 5, carbsGrams: 58, fatGrams: 14),
+        ExtraFoodPreset(id: "matcha-latte", category: .cafePan, name: "Matcha / Chai Latte endulzado", portionHint: "Grande 470 ml", calories: 240, proteinGrams: 8, carbsGrams: 38, fatGrams: 6),
+        ExtraFoodPreset(id: "concha", category: .cafePan, name: "Concha / Pan dulce promedio", portionHint: "1 pieza", calories: 310, proteinGrams: 6, carbsGrams: 46, fatGrams: 11),
+        ExtraFoodPreset(id: "croissant", category: .cafePan, name: "Croissant / Chocolatín", portionHint: "1 pieza", calories: 340, proteinGrams: 6, carbsGrams: 38, fatGrams: 18),
+        ExtraFoodPreset(id: "dona", category: .cafePan, name: "Dona glaseada / chocolate", portionHint: "1 pieza", calories: 270, proteinGrams: 4, carbsGrams: 34, fatGrams: 14),
+        ExtraFoodPreset(id: "galleta-chispas", category: .cafePan, name: "Galleta grande chispas choc.", portionHint: "1 pieza (70 g)", calories: 320, proteinGrams: 4, carbsGrams: 44, fatGrams: 15),
+        ExtraFoodPreset(id: "pastel-pay", category: .cafePan, name: "Pastel / Cheesecake / Pay", portionHint: "1 rebanada", calories: 390, proteinGrams: 6, carbsGrams: 42, fatGrams: 22),
+        ExtraFoodPreset(id: "helado-bola", category: .cafePan, name: "Helado cremoso (1 bola)", portionHint: "1 bola (~100 g)", calories: 220, proteinGrams: 4, carbsGrams: 26, fatGrams: 11),
+        ExtraFoodPreset(id: "churros-3", category: .cafePan, name: "Churros con azúcar (3 pzs)", portionHint: "3 piezas", calories: 350, proteinGrams: 4, carbsGrams: 44, fatGrams: 18),
+
+        // MARK: Snacks / OXXO / Súper
+        ExtraFoodPreset(id: "sabritas-ind", category: .snacks, name: "Papas / Sabritas / Doritos bolsa", portionHint: "1 bolsa individual (45–55 g)", calories: 270, proteinGrams: 3, carbsGrams: 28, fatGrams: 16),
+        ExtraFoodPreset(id: "cacahuates-jap", category: .snacks, name: "Cacahuates japoneses / salados", portionHint: "1 bolsita (50 g)", calories: 275, proteinGrams: 10, carbsGrams: 19, fatGrams: 18),
+        ExtraFoodPreset(id: "barra-proteina", category: .snacks, name: "Barra de proteína (Quest/Barebells)", portionHint: "1 barra", calories: 200, proteinGrams: 20, carbsGrams: 18, fatGrams: 7),
+        ExtraFoodPreset(id: "barra-granola", category: .snacks, name: "Barra de granola / cereal", portionHint: "1 barra", calories: 160, proteinGrams: 3, carbsGrams: 26, fatGrams: 5),
+        ExtraFoodPreset(id: "yoghurt-oikos", category: .snacks, name: "Yoghurt griego Oikos / Chobani", portionHint: "1 vaso (150 g)", calories: 130, proteinGrams: 13, carbsGrams: 12, fatGrams: 3),
+        ExtraFoodPreset(id: "chocolate-barra", category: .snacks, name: "Chocolate (Snickers / KitKat)", portionHint: "1 barra estándar", calories: 250, proteinGrams: 4, carbsGrams: 33, fatGrams: 12),
+        ExtraFoodPreset(id: "esquite", category: .snacks, name: "Esquite / Elote c/mayo y queso", portionHint: "1 vaso mediano", calories: 290, proteinGrams: 7, carbsGrams: 34, fatGrams: 14),
+        ExtraFoodPreset(id: "nueces-puno", category: .snacks, name: "Almendras / Nueces / Pistaches", portionHint: "1 puño (30 g)", calories: 180, proteinGrams: 6, carbsGrams: 6, fatGrams: 15),
+        ExtraFoodPreset(id: "palomitas-cine", category: .snacks, name: "Palomitas mantequilla (cine med.)", portionHint: "1 bolsa mediana", calories: 480, proteinGrams: 6, carbsGrams: 56, fatGrams: 26),
+        ExtraFoodPreset(id: "guacamole-totopos", category: .snacks, name: "Guacamole con totopos (porción)", portionHint: "½ taza + 15 totopos", calories: 330, proteinGrams: 4, carbsGrams: 28, fatGrams: 22),
+
+        // MARK: Bebidas y Alcohol
+        ExtraFoodPreset(id: "cerveza-reg", category: .bebidas, name: "Cerveza regular", portionHint: "1 lata / media (355 ml)", calories: 145, proteinGrams: 1, carbsGrams: 12, fatGrams: 0),
+        ExtraFoodPreset(id: "cerveza-light", category: .bebidas, name: "Cerveza light / Ultra", portionHint: "1 lata (355 ml)", calories: 95, proteinGrams: 1, carbsGrams: 4, fatGrams: 0),
+        ExtraFoodPreset(id: "tequila-shot", category: .bebidas, name: "Tequila / Mezcal / Vodka / Whisky", portionHint: "1 caballito (45 ml)", calories: 100, proteinGrams: 0, carbsGrams: 0, fatGrams: 0),
+        ExtraFoodPreset(id: "paloma-cuba", category: .bebidas, name: "Paloma / Cuba / Gin Tonic", portionHint: "1 trago con mezclador", calories: 185, proteinGrams: 0, carbsGrams: 22, fatGrams: 0),
+        ExtraFoodPreset(id: "vino-copa", category: .bebidas, name: "Copa de vino tinto / blanco", portionHint: "1 copa (150 ml)", calories: 125, proteinGrams: 0, carbsGrams: 4, fatGrams: 0),
+        ExtraFoodPreset(id: "michelada", category: .bebidas, name: "Michelada / Clamato preparado", portionHint: "1 tarro 500 ml", calories: 230, proteinGrams: 2, carbsGrams: 24, fatGrams: 0),
+        ExtraFoodPreset(id: "refresco", category: .bebidas, name: "Refresco regular (Coca/Sprite)", portionHint: "1 lata 355 ml", calories: 145, proteinGrams: 0, carbsGrams: 37, fatGrams: 0),
+        ExtraFoodPreset(id: "agua-fresca", category: .bebidas, name: "Agua fresca endulzada (horchata/jam.)", portionHint: "1 vaso 500 ml", calories: 170, proteinGrams: 1, carbsGrams: 40, fatGrams: 1),
+        ExtraFoodPreset(id: "scoop-proteina", category: .bebidas, name: "Scoop proteína extra", portionHint: "1 medida", calories: 125, proteinGrams: 25, carbsGrams: 3, fatGrams: 1),
     ]
 
     /// Estima calorías y macros de una comida del plan usando equivalentes SMAE cuando existen,

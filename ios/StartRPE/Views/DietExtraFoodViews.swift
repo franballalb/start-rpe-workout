@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 struct ExtraFoodRebalanceCard: View {
@@ -273,19 +274,63 @@ struct ExtraFoodRebalanceCard: View {
     }
 }
 
-// MARK: - Sheet para añadir Comida Extra
+// MARK: - Sheet para añadir Comida Extra (México SMAE + Open Food Facts + Barras + OCR Etiqueta)
 
 struct AddExtraFoodSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onAdd: (ExtraFoodEntry) -> Void
+
+    enum InputTab: String, CaseIterable, Identifiable {
+        case mexico = "México (62)"
+        case online = "Barras / MX"
+        case manual = "Confirmar"
+
+        var id: String { rawValue }
+    }
+
+    @State private var tab: InputTab = .mexico
+
+    // Catálogo offline México
+    @State private var localSearch: String = ""
+    @State private var selectedCategory: ExtraFoodCategory?
+
+    // Open Food Facts MX + Código de barras + OCR Etiqueta
+    @State private var onlineQuery: String = ""
+    @State private var onlineResults: [FoodSearchResult] = []
+    @State private var isSearchingOnline = false
+    @State private var onlineError: String?
+    @State private var showBarcodeScanner = false
+    @State private var labelPhotoItem: PhotosPickerItem?
+    @State private var isScanningLabel = false
+
+    // Base editable (Confirmar / Manual)
+    @State private var baseName: String = ""
+    @State private var baseKcal: Int = 0
+    @State private var baseP: Int = 0
+    @State private var baseC: Int = 0
+    @State private var baseF: Int = 0
+    @State private var sourceBadge: String?
+    @State private var multiplier: Double = 1.0
+    @State private var selectedOFF: FoodSearchResult?
+    @State private var usePer100g = false
 
     @State private var name: String = ""
     @State private var caloriesText: String = ""
     @State private var proteinText: String = ""
     @State private var carbsText: String = ""
     @State private var fatText: String = ""
-    @State private var multiplier: Double = 1.0
-    @State private var selectedPreset: ExtraFoodPreset?
+
+    private var filteredLocalPresets: [ExtraFoodPreset] {
+        let q = localSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+        return DietRebalanceEngine.quickPresets.filter { p in
+            if let cat = selectedCategory, p.category != cat { return false }
+            if q.isEmpty { return true }
+            let hay = "\(p.name) \(p.portionHint) \(p.category.rawValue)"
+                .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            return hay.contains(q)
+        }
+    }
 
     private var computedKcal: Int {
         if let explicit = Int(caloriesText.trimmingCharacters(in: .whitespaces)), explicit > 0 {
@@ -299,75 +344,26 @@ struct AddExtraFoodSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Presets rápidos (toca y ajusta porción)") {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(DietRebalanceEngine.quickPresets) { preset in
-                                let isSel = selectedPreset?.id == preset.id
-                                Button {
-                                    selectedPreset = preset
-                                    multiplier = 1.0
-                                    applyPreset(preset, mult: 1.0)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(preset.name)
-                                            .font(.caption.weight(.bold))
-                                            .foregroundStyle(isSel ? .black : AppTheme.inkPrimary)
-                                        Text("\(preset.calories) kcal · \(preset.proteinGrams)P/\(preset.carbsGrams)C/\(preset.fatGrams)G")
-                                            .font(.system(size: 10))
-                                            .foregroundStyle(isSel ? .black.opacity(0.75) : AppTheme.inkSecondary)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 8)
-                                    .background(isSel ? AppTheme.accentGreen : AppTheme.bgChip)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-
-                    if let preset = selectedPreset {
-                        Picker("Porción", selection: $multiplier) {
-                            Text("×0.5").tag(0.5)
-                            Text("×1").tag(1.0)
-                            Text("×1.5").tag(1.5)
-                            Text("×2").tag(2.0)
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: multiplier) { _, newMult in
-                            applyPreset(preset, mult: newMult)
-                        }
+            VStack(spacing: 10) {
+                Picker("Origen", selection: $tab) {
+                    ForEach(InputTab.allCases) { t in
+                        Text(t.rawValue).tag(t)
                     }
                 }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
 
-                Section("Detalle de la comida extra") {
-                    TextField("¿Qué comiste? (ej. 2 tacos de asada)", text: $name)
-                    numericRow("Proteína (g)", text: $proteinText)
-                    numericRow("Carbohidratos (g)", text: $carbsText)
-                    numericRow("Grasas (g)", text: $fatText)
-                    numericRow("Calorías (kcal) — auto si lo dejas vacío", text: $caloriesText)
-                }
-
-                if computedKcal > 0 {
-                    Section("Impacto estimado") {
-                        let f = Int(fatText.trimmingCharacters(in: .whitespaces)) ?? 0
-                        let c = Int(carbsText.trimmingCharacters(in: .whitespaces)) ?? 0
-                        let eqG = max(0, Int((Double(f) / 5.0).rounded()))
-                        let eqC = max(0, Int((Double(c) / 15.0).rounded()))
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("+\(computedKcal) kcal totales")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(AppTheme.accentGreen)
-                            Text("Equivale aprox. a \(eqG) eq de Grasa y \(eqC) eq de Cereal en tu plan SMAE.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+                switch tab {
+                case .mexico:
+                    mexicoCatalogTab
+                case .online:
+                    onlineAndBarcodeTab
+                case .manual:
+                    confirmManualTab
                 }
             }
+            .background(AppTheme.bgScreen)
             .navigationTitle("Añadir comida extra")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -376,28 +372,310 @@ struct AddExtraFoodSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Añadir") {
-                        let p = Int(proteinText.trimmingCharacters(in: .whitespaces)) ?? 0
-                        let c = Int(carbsText.trimmingCharacters(in: .whitespaces)) ?? 0
-                        let f = Int(fatText.trimmingCharacters(in: .whitespaces)) ?? 0
-                        let kcal = computedKcal
-                        guard kcal > 0 || p > 0 || c > 0 || f > 0 else { return }
-                        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let entry = ExtraFoodEntry(
-                            id: "extra-\(UUID().uuidString.prefix(8))",
-                            name: cleanName.isEmpty ? "Comida extra" : cleanName,
-                            calories: kcal,
-                            proteinGrams: p,
-                            carbsGrams: c,
-                            fatGrams: f,
-                            loggedAt: Date()
-                        )
-                        onAdd(entry)
-                        dismiss()
+                        saveAndDismiss()
                     }
                     .fontWeight(.bold)
                     .disabled(computedKcal <= 0)
                 }
             }
+            .sheet(isPresented: $showBarcodeScanner) {
+                BarcodeScannerSheet { code in
+                    Task { await lookupBarcode(code) }
+                }
+            }
+            .onChange(of: labelPhotoItem) { _, newItem in
+                guard let newItem else { return }
+                Task { await handleLabelPhoto(newItem) }
+            }
+        }
+    }
+
+    // MARK: - Tab 1: Catálogo Mexicano Offline (62 platillos SMAE)
+
+    private var mexicoCatalogTab: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(AppTheme.inkSecondary)
+                TextField("Ej. tacos, chilaquiles, sushi, latte, cerveza...", text: $localSearch)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.inkPrimary)
+                if !localSearch.isEmpty {
+                    Button { localSearch = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(AppTheme.inkSecondary)
+                    }
+                }
+            }
+            .padding(10)
+            .background(AppTheme.bgChip)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.rule, lineWidth: 1))
+            .padding(.horizontal, 16)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    categoryChip(title: "Todos", cat: nil)
+                    ForEach(ExtraFoodCategory.allCases) { cat in
+                        categoryChip(title: cat.rawValue, cat: cat)
+                    }
+                }
+                .padding(.horizontal, 16)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(filteredLocalPresets) { preset in
+                        Button {
+                            loadPreset(preset)
+                        } label: {
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(preset.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(AppTheme.inkPrimary)
+                                        .multilineTextAlignment(.leading)
+                                    Text("\(preset.portionHint) · \(preset.proteinGrams)P / \(preset.carbsGrams)C / \(preset.fatGrams)G")
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.inkSecondary)
+                                }
+                                Spacer()
+                                Text("\(preset.calories) kcal")
+                                    .font(.caption.weight(.bold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(AppTheme.accentGreen)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5)
+                                    .background(AppTheme.bgHist)
+                                    .clipShape(Capsule())
+                            }
+                            .padding(12)
+                            .background(AppTheme.bgCard)
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.rule, lineWidth: 1))
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
+            }
+        }
+    }
+
+    // MARK: - Tab 2: Open Food Facts México + Código de Barras + OCR Etiqueta
+
+    private var onlineAndBarcodeTab: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Button {
+                    showBarcodeScanner = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "barcode.viewfinder")
+                        Text("Código de barras")
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 11)
+                    .background(AppTheme.accentGreen)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                PhotosPicker(selection: $labelPhotoItem, matching: .images) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.viewfinder")
+                        Text(isScanningLabel ? "Leyendo..." : "Foto etiqueta")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(AppTheme.bgCard)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.rule, lineWidth: 1))
+                }
+                .disabled(isScanningLabel)
+            }
+            .padding(.horizontal, 16)
+
+            // Buscador Open Food Facts México (gratis sin API key)
+            HStack(spacing: 8) {
+                Image(systemName: "globe")
+                    .foregroundStyle(AppTheme.inkSecondary)
+                TextField("Buscar en Open Food Facts MX (ej. Oikos, Bimbo)...", text: $onlineQuery)
+                    .font(.subheadline)
+                    .foregroundStyle(AppTheme.inkPrimary)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        Task { await searchOnline() }
+                    }
+                Button {
+                    Task { await searchOnline() }
+                } label: {
+                    if isSearchingOnline {
+                        ProgressView()
+                            .tint(AppTheme.accentGreen)
+                    } else {
+                        Text("Buscar")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(AppTheme.accentGreen)
+                    }
+                }
+                .disabled(isSearchingOnline || onlineQuery.trimmingCharacters(in: .whitespaces).count < 2)
+            }
+            .padding(10)
+            .background(AppTheme.bgChip)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(AppTheme.rule, lineWidth: 1))
+            .padding(.horizontal, 16)
+
+            if let onlineError {
+                Text(onlineError)
+                    .font(.caption)
+                    .foregroundStyle(AppTheme.accentAmber)
+                    .padding(.horizontal, 16)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    if onlineResults.isEmpty && !isSearchingOnline {
+                        VStack(spacing: 8) {
+                            Image(systemName: "barcode.viewfinder")
+                                .font(.title)
+                                .foregroundStyle(AppTheme.inkSecondary)
+                            Text("Open Food Facts México (gratis)")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(AppTheme.inkPrimary)
+                            Text("Escanea el código de barras de cualquier producto del súper/OXXO, busca por marca o toma foto a la tabla nutrimental.")
+                                .font(.caption2)
+                                .foregroundStyle(AppTheme.inkSecondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(24)
+                        .frame(maxWidth: .infinity)
+                        .background(AppTheme.bgCard)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    } else {
+                        ForEach(onlineResults) { item in
+                            Button {
+                                loadOnlineResult(item)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.displayTitle)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(AppTheme.inkPrimary)
+                                            .multilineTextAlignment(.leading)
+                                        Text("\(item.servingLabel) · \(item.proteinGrams)P / \(item.carbsGrams)C / \(item.fatGrams)G")
+                                            .font(.caption2)
+                                            .monospacedDigit()
+                                            .foregroundStyle(AppTheme.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Text("\(item.calories) kcal")
+                                        .font(.caption.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(AppTheme.accentGreen)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(AppTheme.bgHist)
+                                        .clipShape(Capsule())
+                                }
+                                .padding(12)
+                                .background(AppTheme.bgCard)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.rule, lineWidth: 1))
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 20)
+            }
+        }
+    }
+
+    // MARK: - Tab 3: Confirmar / Manual
+
+    private var confirmManualTab: some View {
+        Form {
+            if let sourceBadge {
+                Section {
+                    Label(sourceBadge, systemImage: "checkmark.seal.fill")
+                        .font(.caption)
+                        .foregroundStyle(AppTheme.accentGreen)
+
+                    if let off = selectedOFF, off.caloriesPer100g != nil {
+                        Picker("Base", selection: $usePer100g) {
+                            Text(off.servingLabel).tag(false)
+                            Text("Por 100 g/ml").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: usePer100g) { _, per100 in
+                            applyOFFBase(off, per100: per100)
+                        }
+                    }
+
+                    if baseKcal > 0 {
+                        Picker("Porción / Cantidad", selection: $multiplier) {
+                            Text("×0.5").tag(0.5)
+                            Text("×1").tag(1.0)
+                            Text("×1.5").tag(1.5)
+                            Text("×2").tag(2.0)
+                            Text("×3").tag(3.0)
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: multiplier) { _, mult in
+                            applyMultiplier(mult)
+                        }
+                    }
+                }
+            }
+
+            Section("Detalle de la comida extra") {
+                TextField("¿Qué comiste? (ej. 2 tacos de asada)", text: $name)
+                numericRow("Proteína (g)", text: $proteinText)
+                numericRow("Carbohidratos (g)", text: $carbsText)
+                numericRow("Grasas (g)", text: $fatText)
+                numericRow("Calorías (kcal) — auto si vacío", text: $caloriesText)
+            }
+
+            if computedKcal > 0 {
+                Section("Impacto estimado en tu plan SMAE") {
+                    let f = Int(fatText.trimmingCharacters(in: .whitespaces)) ?? 0
+                    let c = Int(carbsText.trimmingCharacters(in: .whitespaces)) ?? 0
+                    let eqG = max(0, Int((Double(f) / 5.0).rounded()))
+                    let eqC = max(0, Int((Double(c) / 15.0).rounded()))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("+\(computedKcal) kcal totales")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(AppTheme.accentGreen)
+                        Text("Equivale aprox. a \(eqG) eq de Grasa y \(eqC) eq de Cereal. Toca Añadir para ver el ajuste exacto comida por comida.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers & Async Calls
+
+    private func categoryChip(title: String, cat: ExtraFoodCategory?) -> some View {
+        let isSel = selectedCategory == cat
+        return Button {
+            selectedCategory = cat
+        } label: {
+            Text(title)
+                .font(.caption2.weight(isSel ? .bold : .regular))
+                .foregroundStyle(isSel ? .black : AppTheme.inkRow)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .background(isSel ? AppTheme.accentGreen : AppTheme.bgChip)
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(isSel ? AppTheme.accentGreen : AppTheme.rule, lineWidth: 1))
         }
     }
 
@@ -414,11 +692,128 @@ struct AddExtraFoodSheet: View {
         }
     }
 
-    private func applyPreset(_ preset: ExtraFoodPreset, mult: Double) {
-        name = mult == 1.0 ? preset.name : "\(preset.name) (×\(String(format: "%g", mult)))"
-        caloriesText = "\(Int((Double(preset.calories) * mult).rounded()))"
-        proteinText = "\(Int((Double(preset.proteinGrams) * mult).rounded()))"
-        carbsText = "\(Int((Double(preset.carbsGrams) * mult).rounded()))"
-        fatText = "\(Int((Double(preset.fatGrams) * mult).rounded()))"
+    private func loadPreset(_ preset: ExtraFoodPreset) {
+        selectedOFF = nil
+        usePer100g = false
+        baseName = preset.name
+        baseKcal = preset.calories
+        baseP = preset.proteinGrams
+        baseC = preset.carbsGrams
+        baseF = preset.fatGrams
+        sourceBadge = "Catálogo México SMAE (\(preset.portionHint))"
+        multiplier = 1.0
+        applyMultiplier(1.0)
+        tab = .manual
+    }
+
+    private func loadOnlineResult(_ item: FoodSearchResult) {
+        selectedOFF = item
+        usePer100g = false
+        sourceBadge = item.barcode != nil
+            ? "Open Food Facts MX · Código \(item.barcode!)"
+            : "Open Food Facts MX · \(item.servingLabel)"
+        applyOFFBase(item, per100: false)
+        tab = .manual
+    }
+
+    private func applyOFFBase(_ item: FoodSearchResult, per100: Bool) {
+        baseName = item.displayTitle
+        if per100, let k100 = item.caloriesPer100g {
+            baseKcal = k100
+            baseP = item.proteinPer100g ?? item.proteinGrams
+            baseC = item.carbsPer100g ?? item.carbsGrams
+            baseF = item.fatPer100g ?? item.fatGrams
+        } else {
+            baseKcal = item.calories
+            baseP = item.proteinGrams
+            baseC = item.carbsGrams
+            baseF = item.fatGrams
+        }
+        multiplier = 1.0
+        applyMultiplier(1.0)
+    }
+
+    private func applyMultiplier(_ mult: Double) {
+        name = mult == 1.0 ? baseName : "\(baseName) (×\(String(format: "%g", mult)))"
+        caloriesText = "\(Int((Double(baseKcal) * mult).rounded()))"
+        proteinText = "\(Int((Double(baseP) * mult).rounded()))"
+        carbsText = "\(Int((Double(baseC) * mult).rounded()))"
+        fatText = "\(Int((Double(baseF) * mult).rounded()))"
+    }
+
+    private func searchOnline() async {
+        isSearchingOnline = true
+        onlineError = nil
+        defer { isSearchingOnline = false }
+        do {
+            let found = try await OpenFoodFactsService.search(query: onlineQuery)
+            onlineResults = found
+            if found.isEmpty {
+                onlineError = "Sin resultados en Open Food Facts MX. Prueba con otro nombre, escanea el código de barras o usa Foto etiqueta."
+            }
+        } catch {
+            onlineError = error.localizedDescription
+        }
+    }
+
+    private func lookupBarcode(_ code: String) async {
+        isSearchingOnline = true
+        onlineError = nil
+        defer { isSearchingOnline = false }
+        do {
+            let item = try await OpenFoodFactsService.lookupBarcode(code)
+            loadOnlineResult(item)
+        } catch {
+            onlineError = error.localizedDescription
+            tab = .online
+        }
+    }
+
+    private func handleLabelPhoto(_ item: PhotosPickerItem) async {
+        isScanningLabel = true
+        onlineError = nil
+        defer {
+            isScanningLabel = false
+            labelPhotoItem = nil
+        }
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self) else { return }
+            #if canImport(UIKit)
+            let parsed = try await OpenFoodFactsService.scanNutritionLabel(fromImageData: data)
+            selectedOFF = nil
+            usePer100g = false
+            baseName = parsed.name
+            baseKcal = parsed.calories
+            baseP = parsed.proteinGrams
+            baseC = parsed.carbsGrams
+            baseF = parsed.fatGrams
+            sourceBadge = "Apple Vision OCR (Etiqueta nutrimental)"
+            multiplier = 1.0
+            applyMultiplier(1.0)
+            tab = .manual
+            #endif
+        } catch {
+            onlineError = error.localizedDescription
+        }
+    }
+
+    private func saveAndDismiss() {
+        let p = Int(proteinText.trimmingCharacters(in: .whitespaces)) ?? 0
+        let c = Int(carbsText.trimmingCharacters(in: .whitespaces)) ?? 0
+        let f = Int(fatText.trimmingCharacters(in: .whitespaces)) ?? 0
+        let kcal = computedKcal
+        guard kcal > 0 || p > 0 || c > 0 || f > 0 else { return }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entry = ExtraFoodEntry(
+            id: "extra-\(UUID().uuidString.prefix(8))",
+            name: cleanName.isEmpty ? "Comida extra" : cleanName,
+            calories: kcal,
+            proteinGrams: p,
+            carbsGrams: c,
+            fatGrams: f,
+            loggedAt: Date()
+        )
+        onAdd(entry)
+        dismiss()
     }
 }
