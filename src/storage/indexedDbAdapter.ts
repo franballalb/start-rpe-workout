@@ -298,13 +298,15 @@ export class LocalStorageFallbackAdapter implements StorageAdapter {
   }
 
   async put<K extends StoreName>(store: K, record: StoreRecordMap[K]): Promise<void> {
-    this.cache.stores[store][record.id] = structuredClone(record);
+    const bucket: Record<string, unknown> = this.cache.stores[store];
+    bucket[record.id] = structuredClone(record);
     this.persist();
   }
 
   async putMany<K extends StoreName>(store: K, records: StoreRecordMap[K][]): Promise<void> {
+    const bucket: Record<string, unknown> = this.cache.stores[store];
     for (const record of records) {
-      this.cache.stores[store][record.id] = structuredClone(record);
+      bucket[record.id] = structuredClone(record);
     }
     this.persist();
   }
