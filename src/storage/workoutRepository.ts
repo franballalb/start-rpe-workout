@@ -1,5 +1,6 @@
 import { BASE_EXERCISE_CATALOG } from '../data/exerciseCatalog.ts';
 import {
+  createBeastSlayerRoutine,
   createInitialProfiles,
   createInitialRoutines,
   PROFILE_1_ID,
@@ -175,6 +176,7 @@ export class WorkoutRepository {
         dietPlans: [initialDiet],
       });
       await this.adapter.setMeta('seededDietP1', true);
+      await this.adapter.setMeta('migratedBeastSlayerAcsm2026', true);
       return;
     }
 
@@ -197,6 +199,21 @@ export class WorkoutRepository {
         await this.adapter.put('dietPlans', createDietaDiciembrePreset(PROFILE_1_ID, nowIso));
       }
       await this.adapter.setMeta('seededDietP1', true);
+    }
+
+    // Migración única: reemplaza Beast Slayer por el split optimizado ACSM 2026 sin tocar historial/sesiones
+    const migratedBeastSlayer = await this.adapter.getMeta<boolean>('migratedBeastSlayerAcsm2026');
+    if (!migratedBeastSlayer && existingProfiles.some((p) => p.id === PROFILE_1_ID)) {
+      const existingBs = await this.adapter.getById(
+        'routines',
+        `routine-beast-slayer-${PROFILE_1_ID}`,
+      );
+      if (existingBs) {
+        const updatedBs = createBeastSlayerRoutine(PROFILE_1_ID, nowIso, existingBs.active);
+        updatedBs.createdAt = existingBs.createdAt;
+        await this.adapter.put('routines', updatedBs);
+      }
+      await this.adapter.setMeta('migratedBeastSlayerAcsm2026', true);
     }
 
     const activeProfileId = await this.adapter.getMeta<string>('activeProfileId');

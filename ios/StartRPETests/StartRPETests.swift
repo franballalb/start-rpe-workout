@@ -321,11 +321,14 @@ final class StartRPETests: XCTestCase {
 
         // Verifica que el catálogo completo y las rutinas exactas se cargaron desde seed_routines.json
         XCTAssertEqual(store.db.exercises.count, 90)
-        XCTAssertEqual(store.profileRoutines.count, 4) // Beast Slayer, The Hybrid, The Hunter, Raider 2025
+        XCTAssertEqual(store.profileRoutines.count, 4) // Beast Slayer (ACSM 2026), The Hybrid, The Hunter, Raider 2025
         XCTAssertEqual(store.activeRoutine?.name, "Beast Slayer")
-        XCTAssertEqual(store.activeDay?.name, "Day 1 - Bull Stomp")
-        XCTAssertEqual(store.activeDay?.exercises.first?.customLabel, "ATG Leg Press")
-        XCTAssertEqual(store.activeDay?.exercises.first?.initialWeightLb, 430)
+        XCTAssertEqual(store.activeDay?.name, "Day 1 - Upper 1")
+        XCTAssertEqual(store.activeDay?.exercises.first?.customLabel, "Full ROM DB Press")
+        XCTAssertEqual(store.activeDay?.exercises.first?.initialWeightLb, 70)
+        XCTAssertEqual(store.activeRoutine?.days[1].name, "Day 2 - Lower 1")
+        XCTAssertEqual(store.activeRoutine?.days[1].exercises.first?.customLabel, "ATG Leg Press")
+        XCTAssertEqual(store.activeRoutine?.days[1].exercises.first?.initialWeightLb, 430)
 
         // Verifica rutinas de Cardio precargadas y carga desde Apple Watch
         XCTAssertGreaterThanOrEqual(store.profileCardioRoutines.count, 4)
@@ -367,12 +370,12 @@ final class StartRPETests: XCTestCase {
                 "sets": [
                   {
                     "id": "ws-1",
-                    "routineExerciseId": "re-bs1-atg-leg-press",
-                    "exerciseId": "ex-atg-leg-press",
+                    "routineExerciseId": "re-bs1-full-rom-db",
+                    "exerciseId": "ex-full-rom-db-press",
                     "setIndex": 1,
                     "type": "working",
-                    "weight": 430,
-                    "reps": 10,
+                    "weight": 70,
+                    "reps": 8,
                     "rpe": 8.5,
                     "repQuality": "clean",
                     "completedAt": "2026-12-15T18:10:00.000Z"
@@ -385,7 +388,7 @@ final class StartRPETests: XCTestCase {
         """
         let importedCount = try store.mergeWebBackupData(Data(webJson.utf8))
         XCTAssertEqual(importedCount, 1)
-        XCTAssertTrue(store.profileSessions.contains { $0.id == "web-sess-001" && $0.routineDayName == "Day 1 - Bull Stomp" })
+        XCTAssertTrue(store.profileSessions.contains { $0.id == "web-sess-001" && $0.routineDayName == "Day 1 - Upper 1" })
 
         // Verifica Perfil 2 (Isa) con sus 3 rutinas exactas y aislamiento de cardio
         store.switchProfile(to: SeedData.profile2Id)
@@ -398,14 +401,14 @@ final class StartRPETests: XCTestCase {
     func testExerciseSwapFromCatalogAndExtraFoodRebalance() {
         let store = AppStore(inMemory: true)
 
-        // 1. Intercambiar primer ejercicio de Day 1 - Bull Stomp por otro del catálogo
+        // 1. Intercambiar primer ejercicio de Day 1 - Upper 1 por otro del catálogo
         let routine = store.activeRoutine!
         let day = store.activeDay!
         let firstRe = day.exercises[0]
-        XCTAssertEqual(firstRe.exerciseId, "ex-atg-leg-press")
-        XCTAssertEqual(firstRe.initialWeightLb, 430)
+        XCTAssertEqual(firstRe.exerciseId, "ex-full-rom-db-press")
+        XCTAssertEqual(firstRe.initialWeightLb, 70)
 
-        let replacement = store.db.exercises.first { $0.id == "ex-squat" }!
+        let replacement = store.db.exercises.first { $0.id == "ex-flat-press" }!
         store.swapRoutineExercise(
             routineId: routine.id,
             dayId: day.id,
@@ -413,16 +416,16 @@ final class StartRPETests: XCTestCase {
             newExercise: replacement
         )
         let updatedRe = store.activeDay!.exercises[0]
-        XCTAssertEqual(updatedRe.exerciseId, "ex-squat")
+        XCTAssertEqual(updatedRe.exerciseId, "ex-flat-press")
         XCTAssertEqual(updatedRe.customLabel, replacement.name)
         XCTAssertNil(updatedRe.initialWeightLb) // Limpia peso obsoleto del ejercicio anterior
         XCTAssertEqual(updatedRe.progression.kind, firstRe.progression.kind) // Conserva progresión
 
         // Crear ejercicio personalizado y cambiarlo
-        let custom = store.addCustomExercise(name: "Prensa Pendular", muscleGroup: .quads, equipment: .machine)
+        let custom = store.addCustomExercise(name: "Press Convergente", muscleGroup: .chest, equipment: .machine)
         XCTAssertTrue(custom.isCustom)
         store.swapRoutineExercise(routineId: routine.id, dayId: day.id, routineExerciseId: firstRe.id, newExercise: custom)
-        XCTAssertEqual(store.activeDay!.exercises[0].customLabel, "Prensa Pendular")
+        XCTAssertEqual(store.activeDay!.exercises[0].customLabel, "Press Convergente")
 
         // 2. Comida extra fuera de dieta y cálculo de ajuste calórico/proteico/carbs/grasas
         let tacos = ExtraFoodEntry(

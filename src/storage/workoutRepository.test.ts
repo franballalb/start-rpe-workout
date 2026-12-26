@@ -387,3 +387,71 @@ describe('JSON Backup Export, Validation & Import', () => {
     assert.equal((await repo.listProfiles()).length, 2);
   });
 });
+
+describe('Beast Slayer ACSM 2026 Split & Migration', () => {
+  it('enforces 72h push/triceps separation, near-failure RPE <= 8.5, and migrates legacy Beast Slayer without losing sessions', async () => {
+    const adapter = new MemoryStorageAdapter();
+    const repo = new WorkoutRepository(adapter);
+    await repo.initialize('2026-12-26T00:00:00.000Z');
+
+    const bs = await repo.getActiveRoutine(PROFILE_1_ID);
+    assert.ok(bs);
+    assert.equal(bs.name, 'Beast Slayer');
+    assert.equal(bs.days.length, 5);
+    assert.deepEqual(
+      bs.days.map((d) => d.name),
+      [
+        'Day 1 - Upper 1',
+        'Day 2 - Lower 1',
+        'Day 3 - Pull & Bíceps',
+        'Day 4 - Push & Tríceps',
+        'Day 5 - Lower 2 & Detalles',
+      ],
+    );
+
+    const catalog = await repo.listExercises();
+    const byId = new Map(catalog.map((e) => [e.id, e]));
+
+    // Verify all exercises exist, targetRpe <= 8.5 (2-3 RIR), and push/triceps/side-delts never appear on consecutive days
+    const pushDayIndexes: number[] = [];
+    bs.days.forEach((day, idx) => {
+      let hasPushOrTriceps = false;
+      for (const re of day.exercises) {
+        const ex = byId.get(re.exerciseId);
+        assert.ok(ex, `Missing exercise ${re.exerciseId}`);
+        if ('targetRpe' in re.progression) {
+          assert.ok(
+            re.progression.targetRpe <= 8.5,
+            `${re.customLabel} targetRpe ${re.progression.targetRpe} exceeds ACSM 2026 near-failure target`,
+          );
+        }
+        if (ex.muscleGroup === 'triceps' || ex.muscleGroup === 'chest' || ex.muscleGroup === 'shoulders') {
+          hasPushOrTriceps = true;
+        }
+      }
+      if (hasPushOrTriceps) pushDayIndexes.push(idx);
+    });
+    assert.deepEqual(pushDayIndexes, [0, 3]); // Only Day 1 (Upper 1) and Day 4 (Push & Tríceps)
+
+    // Verify one-time migration upgrades a legacy Beast Slayer while preserving existing sessions
+    const legacySession = await repo.startSession({
+      profileId: PROFILE_1_ID,
+      routineId: bs.id,
+      routineDayId: 'day-bs-1',
+    });
+    await adapter.put('routines', {
+      ...bs,
+      days: [{ id: 'day-bs-1', name: 'Day 1 - Bull Stomp', order: 1, exercises: [] }],
+    });
+    await adapter.setMeta('migratedBeastSlayerAcsm2026', false);
+
+    await repo.initialize('2026-12-26T01:00:00.000Z');
+    const migrated = await repo.getActiveRoutine(PROFILE_1_ID);
+    assert.equal(migrated?.days.length, 5);
+    assert.equal(migrated?.days[0]?.name, 'Day 1 - Upper 1');
+    const sessions = await repo.listSessionsByProfile(PROFILE_1_ID);
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0]?.id, legacySession.id);
+  });
+});
+

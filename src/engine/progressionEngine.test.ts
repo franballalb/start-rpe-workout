@@ -467,17 +467,18 @@ describe('PR Scoreboard & Seed Profile Isolation', () => {
     assert.deepEqual(
       beastSlayer.days.map((d) => d.name),
       [
-        'Day 1 - Bull Stomp',
-        'Day 2 - Gorilla Punch',
-        'Day 3 - Pecasaurus Rex',
-        'Day 4 - Bone Smasher',
-        'Day 5 - Dragon Slayer',
+        'Day 1 - Upper 1',
+        'Day 2 - Lower 1',
+        'Day 3 - Pull & Bíceps',
+        'Day 4 - Push & Tríceps',
+        'Day 5 - Lower 2 & Detalles',
       ],
     );
-    assert.equal(beastSlayer.days[0]?.exercises[0]?.initialWeightLb, 430);
-    assert.equal(beastSlayer.days[0]?.exercises[1]?.initialWeightLb, 125);
-    assert.equal(beastSlayer.days[0]?.exercises[1]?.initialTimeSeconds, 85);
-    assert.equal(beastSlayer.days[4]?.exercises[3]?.initialWeightLb, 180);
+    assert.equal(beastSlayer.days[0]?.exercises[0]?.initialWeightLb, 70);
+    assert.equal(beastSlayer.days[1]?.exercises[0]?.initialWeightLb, 430);
+    assert.equal(beastSlayer.days[2]?.exercises[0]?.initialWeightLb, 180);
+    assert.equal(beastSlayer.days[3]?.exercises[0]?.initialWeightLb, 40);
+    assert.equal(beastSlayer.days[4]?.exercises[1]?.initialWeightLb, 330);
 
     // Strict deduplication check: zero duplicate IDs and zero duplicate normalized names
     const catalogIds = new Set<string>();

@@ -79,7 +79,7 @@ enum SeedData {
         )
 
         return AppDatabase(
-            schemaVersion: 4,
+            schemaVersion: 5,
             activeProfileId: profile1Id,
             profiles: [p1, p2],
             exercises: baseExerciseCatalog,

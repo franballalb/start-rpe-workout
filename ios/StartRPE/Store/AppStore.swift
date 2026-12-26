@@ -101,6 +101,26 @@ final class AppStore {
                     decoded.schemaVersion = 4
                     migrated = true
                 }
+                if decoded.schemaVersion < 5 {
+                    // Reemplaza Beast Slayer (Perfil 1) por el split optimizado ACSM 2026
+                    // conservando historial de sesiones, PRs, Cardio, Watch, Dieta, InBody y Perfil 2 intactos.
+                    let targetId = "routine-beast-slayer-\(SeedData.profile1Id)"
+                    if var updatedBs = SeedData.createInitialRoutines().first(where: { $0.id == targetId }) {
+                        if let idx = decoded.routines.firstIndex(where: { $0.id == targetId }) {
+                            let existing = decoded.routines[idx]
+                            updatedBs.active = existing.active
+                            updatedBs.createdAt = existing.createdAt
+                            updatedBs.updatedAt = Date()
+                            decoded.routines[idx] = updatedBs
+                        } else {
+                            let p1HasActive = decoded.routines.contains { $0.profileId == SeedData.profile1Id && $0.active }
+                            updatedBs.active = !p1HasActive
+                            decoded.routines.insert(updatedBs, at: 0)
+                        }
+                    }
+                    decoded.schemaVersion = 5
+                    migrated = true
+                }
                 self.db = decoded
                 if migrated {
                     saveToDisk()
