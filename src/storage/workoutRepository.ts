@@ -3,6 +3,7 @@ import {
   createInitialProfiles,
   createInitialRoutines,
   PROFILE_1_ID,
+  PROFILE_2_ID,
 } from '../data/seedProfiles.ts';
 import type {
   AppleWatchWorkout,
@@ -31,10 +32,7 @@ import {
   type ParsedWatchWorkoutDraft,
 } from '../engine/appleHealthImport.ts';
 import { getNextLpWeek } from '../engine/beastSlayerWaves.ts';
-import {
-  createDietaDiciembrePreset,
-  type ParsedDietPlanDraft,
-} from '../engine/dietParser.ts';
+import type { ParsedDietPlanDraft } from '../engine/dietParser.ts';
 import { computePrScoreboard } from '../engine/prScoreboard.ts';
 import { evaluateProgression } from '../engine/progressionEngine.ts';
 import { getNextRaiderWeek } from '../engine/raiderWaves.ts';
@@ -151,32 +149,32 @@ export class WorkoutRepository {
 
   /**
    * Inicializa la base de datos de forma idempotente:
-   * - Si está vacía, precarga los 2 perfiles (Perfil 1 con Raider 2025, Perfil 2 vacío) y el catálogo base.
-   * - Si ya contiene datos, los conserva intactos.
+   * - Si está vacía, precarga únicamente el perfil "Isa" con sus 3 rutinas ACSM 2026 y el catálogo base.
+   * - Si ya contiene datos, migra una sola vez para dejar únicamente el perfil "Isa" conservando su historial.
    */
   async initialize(nowIso = new Date().toISOString()): Promise<void> {
-    const existingProfiles = await this.adapter.getAll('profiles');
+    let existingProfiles = await this.adapter.getAll('profiles');
 
     if (existingProfiles.length === 0) {
       const profiles = createInitialProfiles(nowIso);
       const routines = createInitialRoutines(nowIso);
       const exercises = BASE_EXERCISE_CATALOG.map((ex) => ({ ...ex }));
-      const initialDiet = createDietaDiciembrePreset(PROFILE_1_ID, nowIso);
 
       await this.adapter.replaceAll({
         schemaVersion: DB_SCHEMA_VERSION,
-        activeProfileId: PROFILE_1_ID,
+        activeProfileId: PROFILE_2_ID,
         profiles,
         exercises,
         routines,
         sessions: [],
         watchWorkouts: [],
         dailyHealth: [],
-        dietPlans: [initialDiet],
+        dietPlans: [],
       });
       await this.adapter.setMeta('seededDietP1', true);
       await this.adapter.setMeta('migratedBeastSlayerAcsm2026', true);
       await this.adapter.setMeta('migratedAllRoutinesAcsm2026', true);
+      await this.adapter.setMeta('migratedSingleProfileIsa', true);
       return;
     }
 
@@ -191,18 +189,31 @@ export class WorkoutRepository {
       );
     }
 
-    // Migración única v2 -> v3: precarga Dieta Diciembre en Perfil 1 si aún no tenía plan nutricional
-    const seededDietP1 = await this.adapter.getMeta<boolean>('seededDietP1');
-    if (!seededDietP1 && existingProfiles.some((p) => p.id === PROFILE_1_ID)) {
-      const p1Diets = await this.listDietPlansByProfile(PROFILE_1_ID);
-      if (p1Diets.length === 0) {
-        await this.adapter.put('dietPlans', createDietaDiciembrePreset(PROFILE_1_ID, nowIso));
+    // Migración única Web PWA: elimina Perfil 1 y deja únicamente el perfil "Isa" (profile-2)
+    // conservando intactos los entrenamientos, PRs y rutinas de Isa.
+    const migratedSingleIsa = await this.adapter.getMeta<boolean>('migratedSingleProfileIsa');
+    if (!migratedSingleIsa) {
+      let isaProfile = existingProfiles.find((p) => p.id === PROFILE_2_ID);
+      if (!isaProfile) {
+        const defaultIsa = createInitialProfiles(nowIso)[0]!;
+        await this.adapter.put('profiles', defaultIsa);
+        isaProfile = defaultIsa;
+        const isaRoutines = createInitialRoutines(nowIso);
+        await this.adapter.putMany('routines', isaRoutines);
+      } else if (isaProfile.name !== 'Isa') {
+        await this.adapter.put('profiles', { ...isaProfile, name: 'Isa' });
       }
-      await this.adapter.setMeta('seededDietP1', true);
+
+      if (existingProfiles.some((p) => p.id === PROFILE_1_ID)) {
+        await this.deleteProfile(PROFILE_1_ID);
+      }
+
+      await this.adapter.setMeta('activeProfileId', PROFILE_2_ID);
+      await this.adapter.setMeta('migratedSingleProfileIsa', true);
+      existingProfiles = await this.adapter.getAll('profiles');
     }
 
-    // Migración única ACSM 2026: actualiza las rutinas precargadas (Perfil 1 y Perfil 2 Isa)
-    // preservando estado activo, rutinas personalizadas/generadas y todo el historial de sesiones.
+    // Migración única ACSM 2026: actualiza las rutinas precargadas preservando estado activo y sesiones
     const migratedAllAcsm = await this.adapter.getMeta<boolean>('migratedAllRoutinesAcsm2026');
     if (!migratedAllAcsm) {
       const freshBuiltins = createInitialRoutines(nowIso);

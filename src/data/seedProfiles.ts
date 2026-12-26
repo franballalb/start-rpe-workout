@@ -16,16 +16,8 @@ export const PROFILE_2_ID = 'profile-2';
 export function createInitialProfiles(nowIso = new Date().toISOString()): Profile[] {
   return [
     {
-      id: PROFILE_1_ID,
-      name: 'Perfil 1',
-      accentColor: '#28cd4f',
-      weightUnit: 'lb',
-      rpeTolerance: 0.5,
-      createdAt: nowIso,
-    },
-    {
       id: PROFILE_2_ID,
-      name: 'Perfil 2 (Isa)',
+      name: 'Isa',
       accentColor: '#7160d1',
       weightUnit: 'kg',
       rpeTolerance: 0.5,
@@ -501,13 +493,8 @@ export function createRaider2025Routine(
 }
 
 export function createInitialRoutines(nowIso = new Date().toISOString()): Routine[] {
-  // Perfil 1: las 3 rutinas de Beast Slayer (Beast Slayer activa) + Raider 2025
-  // Perfil 2 (Isa): las 3 rutinas de Isa_workout (BL + U + L activa, BL + U + LA + SH, FullBody)
+  // Sitio Web PWA dedicado a Isa: sus 3 rutinas optimizadas con ACSM 2026
   return [
-    createBeastSlayerRoutine(PROFILE_1_ID, nowIso, true),
-    createTheHybridRoutine(PROFILE_1_ID, nowIso, false),
-    createTheHunterRoutine(PROFILE_1_ID, nowIso, false),
-    createRaider2025Routine(PROFILE_1_ID, nowIso, false),
     createIsaBlULRoutine(PROFILE_2_ID, nowIso, true),
     createIsaBlULaShRoutine(PROFILE_2_ID, nowIso, false),
     createIsaFullBodyRoutine(PROFILE_2_ID, nowIso, false),

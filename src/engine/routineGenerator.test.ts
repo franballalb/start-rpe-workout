@@ -133,6 +133,8 @@ describe('Interactive Routine Variation Generator ("Generar Nueva Rutina")', () 
   it('persists generated routine exclusively inside the target profile without affecting the other profile', async () => {
     const repo = new WorkoutRepository(new MemoryStorageAdapter());
     await repo.initialize('2026-12-15T00:00:00.000Z');
+    const other = await repo.createProfile({ name: 'Invitado', weightUnit: 'lb' });
+    await repo.createRoutine(other.id, { name: 'Base Invitado', active: true });
 
     const generated = generateRoutineVariation(PROFILE_2_ID, {
       daysPerWeek: 3,
@@ -152,7 +154,7 @@ describe('Interactive Routine Variation Generator ("Generar Nueva Rutina")', () 
 
     assert.equal(saved.profileId, PROFILE_2_ID);
     assert.equal((await repo.getActiveRoutine(PROFILE_2_ID))?.name, 'Isa Glúteo Metabólico');
-    // Profile 1 remains untouched with Beast Slayer active
-    assert.equal((await repo.getActiveRoutine(PROFILE_1_ID))?.name, 'Beast Slayer');
+    // Other profile remains untouched
+    assert.equal((await repo.getActiveRoutine(other.id))?.name, 'Base Invitado');
   });
 });

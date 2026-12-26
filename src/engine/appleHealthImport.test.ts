@@ -190,14 +190,15 @@ describe('Phase 6A: HealthHub Repository Isolation, Linking & Backup v2', () => 
   it('auto-links Apple Watch workouts to closest session, deduplicates re-imports, and enforces profile isolation', async () => {
     const repo = new WorkoutRepository(new MemoryStorageAdapter());
     await repo.initialize('2026-12-15T08:00:00.000Z');
+    const otherProfile = await repo.createProfile({ name: 'Invitado', weightUnit: 'lb' });
 
-    const p1Routines = await repo.listRoutinesByProfile(PROFILE_1_ID);
-    const activeRoutine = p1Routines.find((r) => r.active)!;
+    const isaRoutines = await repo.listRoutinesByProfile(PROFILE_2_ID);
+    const activeRoutine = isaRoutines.find((r) => r.active)!;
     const day1 = activeRoutine.days[0]!;
     const firstEx = day1.exercises[0]!;
 
     const session = await repo.startSession({
-      profileId: PROFILE_1_ID,
+      profileId: PROFILE_2_ID,
       routineId: activeRoutine.id,
       routineDayId: day1.id,
       startedAt: '2026-12-15T18:05:00.000Z',
@@ -206,53 +207,54 @@ describe('Phase 6A: HealthHub Repository Isolation, Linking & Backup v2', () => 
       routineExerciseId: firstEx.id,
       exerciseId: firstEx.exerciseId,
       type: 'working',
-      weight: 135,
+      weight: 60,
       reps: 8,
       rpe: 8,
     });
     await repo.completeSession(session.id, { completedAt: '2026-12-15T19:15:00.000Z' });
 
     const payload = parseAppleHealthText(createSampleAppleWatchPayload('2026-12-15T18:00:00.000Z'));
-    const firstImport = await repo.importAppleHealthData(PROFILE_1_ID, payload, { autoMatch: true });
+    const firstImport = await repo.importAppleHealthData(PROFILE_2_ID, payload, { autoMatch: true });
     assert.equal(firstImport.workoutsAdded, 1);
     assert.equal(firstImport.workoutsAutoLinked, 1);
     assert.equal(firstImport.dailyHealthUpserted, 1);
 
     // Re-importar el mismo paquete NO crea duplicados
-    const secondImport = await repo.importAppleHealthData(PROFILE_1_ID, payload, { autoMatch: true });
+    const secondImport = await repo.importAppleHealthData(PROFILE_2_ID, payload, { autoMatch: true });
     assert.equal(secondImport.workoutsAdded, 0);
     assert.equal(secondImport.workoutsUpdated, 1);
 
-    const p1Watch = await repo.listWatchWorkoutsByProfile(PROFILE_1_ID);
-    const p2Watch = await repo.listWatchWorkoutsByProfile(PROFILE_2_ID);
-    assert.equal(p1Watch.length, 1);
-    assert.equal(p1Watch[0]!.linkedSessionId, session.id);
-    assert.equal(p2Watch.length, 0);
+    const isaWatch = await repo.listWatchWorkoutsByProfile(PROFILE_2_ID);
+    const otherWatch = await repo.listWatchWorkoutsByProfile(otherProfile.id);
+    assert.equal(isaWatch.length, 1);
+    assert.equal(isaWatch[0]!.linkedSessionId, session.id);
+    assert.equal(otherWatch.length, 0);
 
-    // Bloquea vincular entrenamiento de Perfil 1 con sesión/perfil 2
+    // Bloquea vincular entrenamiento de Isa con otro perfil
     await assert.rejects(() =>
-      repo.linkWatchWorkoutToSession(PROFILE_2_ID, p1Watch[0]!.id, session.id),
+      repo.linkWatchWorkoutToSession(otherProfile.id, isaWatch[0]!.id, session.id),
     );
 
     // Resumen HealthHub
-    const p1Health = await repo.listDailyHealthByProfile(PROFILE_1_ID);
-    const overview = computeHealthOverview(p1Health, p1Watch, '2026-12-15T20:00:00.000Z');
+    const isaHealth = await repo.listDailyHealthByProfile(PROFILE_2_ID);
+    const overview = computeHealthOverview(isaHealth, isaWatch, '2026-12-15T20:00:00.000Z');
     assert.equal(overview.linkedWorkoutsCount, 1);
     assert.equal(overview.avgSleepMinutes7d, 444);
     assert.equal(overview.sleepStatus, 'good');
 
     // Al eliminar la sesión, el workout Apple Watch queda desvinculado automáticamente
     await repo.deleteSession(session.id);
-    const afterDelete = await repo.listWatchWorkoutsByProfile(PROFILE_1_ID);
+    const afterDelete = await repo.listWatchWorkoutsByProfile(PROFILE_2_ID);
     assert.equal(afterDelete[0]!.linkedSessionId, undefined);
   });
 
   it('round-trips HealthHub data in v2 backups and remains compatible with v1 backups', async () => {
     const repoA = new WorkoutRepository(new MemoryStorageAdapter());
     await repoA.initialize('2026-12-15T08:00:00.000Z');
+    const other = await repoA.createProfile({ name: 'Otro', weightUnit: 'lb' });
 
-    const p1Payload = parseAppleHealthText(createSampleAppleWatchPayload('2026-12-15T18:00:00.000Z'));
-    await repoA.importAppleHealthData(PROFILE_1_ID, p1Payload);
+    const otherPayload = parseAppleHealthText(createSampleAppleWatchPayload('2026-12-15T18:00:00.000Z'));
+    await repoA.importAppleHealthData(other.id, otherPayload);
 
     await repoA.upsertDailyHealth(PROFILE_2_ID, {
       date: '2026-12-15',
@@ -270,18 +272,18 @@ describe('Phase 6A: HealthHub Repository Isolation, Linking & Backup v2', () => 
     assert.equal(summary.watchWorkoutsImported, 1);
     assert.equal(summary.dailyHealthImported, 2);
 
-    const bP1Watch = await repoB.listWatchWorkoutsByProfile(PROFILE_1_ID);
-    const bP2Health = await repoB.listDailyHealthByProfile(PROFILE_2_ID);
-    assert.equal(bP1Watch.length, 1);
-    assert.equal(bP2Health.length, 1);
-    assert.equal(bP2Health[0]!.sleepDurationMinutes, 480);
+    const bOtherWatch = await repoB.listWatchWorkoutsByProfile(other.id);
+    const bIsaHealth = await repoB.listDailyHealthByProfile(PROFILE_2_ID);
+    assert.equal(bOtherWatch.length, 1);
+    assert.equal(bIsaHealth.length, 1);
+    assert.equal(bIsaHealth[0]!.sleepDurationMinutes, 480);
 
     // Single-profile backup merge preserves other profile's health data
-    const p1OnlyBackup = await exportProfileBackup(repoA, PROFILE_1_ID);
-    assert.equal(p1OnlyBackup.data.dailyHealth?.length, 1);
-    await importBackup(repoB, p1OnlyBackup, { mode: 'merge' });
-    const bP2HealthAfterMerge = await repoB.listDailyHealthByProfile(PROFILE_2_ID);
-    assert.equal(bP2HealthAfterMerge.length, 1);
+    const otherOnlyBackup = await exportProfileBackup(repoA, other.id);
+    assert.equal(otherOnlyBackup.data.dailyHealth?.length, 1);
+    await importBackup(repoB, otherOnlyBackup, { mode: 'merge' });
+    const bIsaHealthAfterMerge = await repoB.listDailyHealthByProfile(PROFILE_2_ID);
+    assert.equal(bIsaHealthAfterMerge.length, 1);
 
     // Legacy v1 backup without watchWorkouts/dailyHealth still validates cleanly
     const legacyV1 = {

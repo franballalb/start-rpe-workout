@@ -1331,8 +1331,14 @@ export function App() {
           <button
             className="profile-switch"
             type="button"
-            title="Cambiar perfil"
-            onClick={() => void handleQuickProfileSwitch()}
+            title={profiles.length > 1 ? 'Cambiar perfil' : 'Ajustes del perfil'}
+            onClick={() => {
+              if (profiles.length > 1) {
+                void handleQuickProfileSwitch();
+              } else {
+                openSettings();
+              }
+            }}
           >
             <span
               className="profile-dot"

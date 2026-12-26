@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { PROFILE_1_ID, PROFILE_2_ID } from '../data/seedProfiles.ts';
+import { PROFILE_2_ID } from '../data/seedProfiles.ts';
 import {
   computeDietAdherence,
+  createDietaDiciembrePreset,
   parseDietText,
 } from './dietParser.ts';
 import {
@@ -148,36 +149,39 @@ describe('Phase 6B: Diet PDF Parser', () => {
 });
 
 describe('Phase 6B: Diet Plans Persistence, Daily Adherence & Backup v3', () => {
-  it('seeds Dieta Diciembre for Profile 1, isolates Profile 2, and preserves adherence on Apple Watch sync', async () => {
+  it('starts Isa without Profile 1 diet, isolates multiple profiles, and preserves adherence on Apple Watch sync', async () => {
     const repo = new WorkoutRepository(new MemoryStorageAdapter());
     await repo.initialize('2026-12-15T08:00:00.000Z');
 
-    const p1Diet = await repo.getActiveDietPlan(PROFILE_1_ID);
-    const p2Diet = await repo.getActiveDietPlan(PROFILE_2_ID);
-    assert.ok(p1Diet);
-    assert.equal(p1Diet.targetCalories, 2150);
-    assert.equal(p1Diet.meals.length, 5);
-    assert.equal(p2Diet, undefined);
+    assert.equal(await repo.getActiveDietPlan(PROFILE_2_ID), undefined);
 
-    // Perfil 2 sube su propia dieta sin afectar a Perfil 1
+    const other = await repo.createProfile({ name: 'Otro', weightUnit: 'lb' });
+    const otherDiet = await repo.saveDietPlan(
+      other.id,
+      createDietaDiciembrePreset(other.id, '2026-12-15T08:00:00.000Z'),
+    );
+    assert.equal(otherDiet.targetCalories, 2150);
+    assert.equal(otherDiet.meals.length, 5);
+
+    // Isa sube su propia dieta sin afectar al otro perfil
     const isaDraft = parseDietText(
       'Objetivo: Recomposición 1,750 kcal\nProteína: 130g Carbohidratos: 175g Grasas: 58g\nDesayuno: Yogurt griego + berries\nComida: Pollo + quinoa',
       'Dieta_Isa.pdf',
     );
     await repo.saveDietPlan(PROFILE_2_ID, isaDraft);
-    const p2After = await repo.getActiveDietPlan(PROFILE_2_ID);
-    assert.equal(p2After?.targetCalories, 1750);
-    assert.equal((await repo.getActiveDietPlan(PROFILE_1_ID))?.targetCalories, 2150);
+    const isaAfter = await repo.getActiveDietPlan(PROFILE_2_ID);
+    assert.equal(isaAfter?.targetCalories, 1750);
+    assert.equal((await repo.getActiveDietPlan(other.id))?.targetCalories, 2150);
 
     // Adherencia diaria: marcar comidas, suplementos y agua
     const date = '2026-12-15';
-    await repo.toggleDailyMeal(PROFILE_1_ID, date, 'meal-1');
-    await repo.toggleDailyMeal(PROFILE_1_ID, date, 'meal-2');
-    await repo.toggleDailySupplement(PROFILE_1_ID, date, p1Diet.supplements[0]!);
-    await repo.setDailyWaterLiters(PROFILE_1_ID, date, 2.5);
+    await repo.toggleDailyMeal(other.id, date, 'meal-1');
+    await repo.toggleDailyMeal(other.id, date, 'meal-2');
+    await repo.toggleDailySupplement(other.id, date, otherDiet.supplements[0]!);
+    await repo.setDailyWaterLiters(other.id, date, 2.5);
 
     // Sincronizar sueño del Apple Watch en el MISMO día NO borra comidas ni agua
-    const mergedEntry = await repo.upsertDailyHealth(PROFILE_1_ID, {
+    const mergedEntry = await repo.upsertDailyHealth(other.id, {
       date,
       sleepDurationMinutes: 450,
       restingHeartRate: 54,
@@ -189,15 +193,15 @@ describe('Phase 6B: Diet Plans Persistence, Daily Adherence & Backup v3', () => 
     assert.equal(mergedEntry.completedSupplements?.length, 1);
     assert.equal(mergedEntry.waterLiters, 2.5);
 
-    const adherence = computeDietAdherence(p1Diet, mergedEntry);
+    const adherence = computeDietAdherence(otherDiet, mergedEntry);
     assert.equal(adherence.mealsDone, 2);
     assert.equal(adherence.mealsTotal, 5);
     assert.equal(adherence.supplementsDone, 1);
     assert.ok(adherence.adherencePct > 40 && adherence.adherencePct < 60);
 
     // Día libre marca adherencia 100%
-    const freeEntry = await repo.toggleDailyFreeDay(PROFILE_1_ID, date);
-    assert.equal(computeDietAdherence(p1Diet, freeEntry).adherencePct, 100);
+    const freeEntry = await repo.toggleDailyFreeDay(other.id, date);
+    assert.equal(computeDietAdherence(otherDiet, freeEntry).adherencePct, 100);
 
     // Respaldo JSON v3 round-trip (all + single profile merge)
     const allBackup = await exportAllBackup(repo);
@@ -207,8 +211,8 @@ describe('Phase 6B: Diet Plans Persistence, Daily Adherence & Backup v3', () => 
     assert.equal(summary.dietPlansImported, 2);
     assert.equal((await freshRepo.getActiveDietPlan(PROFILE_2_ID))?.targetCalories, 1750);
 
-    const p1Only = await exportProfileBackup(repo, PROFILE_1_ID);
-    await importBackup(freshRepo, p1Only, { mode: 'merge' });
+    const otherOnly = await exportProfileBackup(repo, other.id);
+    await importBackup(freshRepo, otherOnly, { mode: 'merge' });
     assert.equal((await freshRepo.getActiveDietPlan(PROFILE_2_ID))?.targetCalories, 1750);
   });
 });

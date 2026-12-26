@@ -431,30 +431,24 @@ describe('PR Scoreboard & Seed Profile Isolation', () => {
     assert.equal(p2Prs[0]?.unit, 'kg');
   });
 
-  it('seeds two independent profiles (Profile 1: 4 routines, Profile 2 Isa: 3 routines) with deduplicated valid catalog IDs', () => {
+  it('seeds single Web PWA profile Isa (3 ACSM 2026 routines) and validates deduplicated catalog IDs across all templates', () => {
     const profiles = createInitialProfiles('2026-12-15T00:00:00Z');
     const routines = createInitialRoutines('2026-12-15T00:00:00Z');
 
-    assert.equal(profiles.length, 2);
-    const p1Routines = routines.filter((r) => r.profileId === PROFILE_1_ID);
-    const p2Routines = routines.filter((r) => r.profileId === PROFILE_2_ID);
-    assert.equal(p1Routines.length, 4);
-    assert.equal(p2Routines.length, 3);
+    assert.equal(profiles.length, 1);
+    assert.equal(profiles[0]?.id, PROFILE_2_ID);
+    assert.equal(profiles[0]?.name, 'Isa');
 
+    const isaRoutines = routines.filter((r) => r.profileId === PROFILE_2_ID);
+    assert.equal(isaRoutines.length, 3);
     assert.deepEqual(
-      p1Routines.map((r) => r.name),
-      ['Beast Slayer', 'The Hybrid', 'The Hunter', 'Raider 2025'],
-    );
-    assert.equal(p1Routines.find((r) => r.active)?.name, 'Beast Slayer');
-
-    assert.deepEqual(
-      p2Routines.map((r) => r.name),
+      isaRoutines.map((r) => r.name),
       ['BL + U + L', 'BL + U + LA + SH', 'FullBody (Isa)'],
     );
-    assert.equal(p2Routines.find((r) => r.active)?.name, 'BL + U + L');
+    assert.equal(isaRoutines.find((r) => r.active)?.name, 'BL + U + L');
 
     // Verify Sharms + Cardio principles (Timed Circuit + ACSM 2026 controlled finisher + Zona 2 cardio)
-    const isaSharms = p2Routines[1]!.days[3]!;
+    const isaSharms = isaRoutines[1]!.days[3]!;
     assert.equal(isaSharms.name, 'Sharms + Cardio');
     assert.ok(isaSharms.cardioNote?.includes('Zona 2'));
     assert.equal(isaSharms.exercises.some((e) => e.isCircuit && e.trackCircuitTime), true);
@@ -466,24 +460,7 @@ describe('PR Scoreboard & Seed Profile Isolation', () => {
     );
 
     // Verify ACSM 2026 compound-first ordering on BL + U + LA + SH -> Upper Body (DB Press first)
-    assert.equal(p2Routines[1]!.days[1]!.exercises[0]!.exerciseId, 'ex-full-rom-db-press');
-
-    const beastSlayer = p1Routines[0]!;
-    assert.deepEqual(
-      beastSlayer.days.map((d) => d.name),
-      [
-        'Day 1 - Upper 1',
-        'Day 2 - Lower 1',
-        'Day 3 - Pull & Bíceps',
-        'Day 4 - Push & Tríceps',
-        'Day 5 - Lower 2 & Detalles',
-      ],
-    );
-    assert.equal(beastSlayer.days[0]?.exercises[0]?.initialWeightLb, 70);
-    assert.equal(beastSlayer.days[1]?.exercises[0]?.initialWeightLb, 430);
-    assert.equal(beastSlayer.days[2]?.exercises[0]?.initialWeightLb, 180);
-    assert.equal(beastSlayer.days[3]?.exercises[0]?.initialWeightLb, 40);
-    assert.equal(beastSlayer.days[4]?.exercises[1]?.initialWeightLb, 330);
+    assert.equal(isaRoutines[1]!.days[1]!.exercises[0]!.exerciseId, 'ex-full-rom-db-press');
 
     // Strict deduplication check: zero duplicate IDs and zero duplicate normalized names
     const catalogIds = new Set<string>();
@@ -496,7 +473,7 @@ describe('PR Scoreboard & Seed Profile Isolation', () => {
       normalizedNames.add(norm);
     }
 
-    // Every single exercise across all 7 routines must resolve in BASE_EXERCISE_CATALOG
+    // Every single exercise across all routines must resolve in BASE_EXERCISE_CATALOG
     for (const routine of routines) {
       for (const day of routine.days) {
         for (const ex of day.exercises) {
