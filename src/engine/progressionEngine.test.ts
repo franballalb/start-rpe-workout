@@ -453,15 +453,20 @@ describe('PR Scoreboard & Seed Profile Isolation', () => {
     );
     assert.equal(p2Routines.find((r) => r.active)?.name, 'BL + U + L');
 
-    // Verify Sharms + Cardio principles (Timed Circuit + Cashout + Zona 2 cardio)
+    // Verify Sharms + Cardio principles (Timed Circuit + ACSM 2026 controlled finisher + Zona 2 cardio)
     const isaSharms = p2Routines[1]!.days[3]!;
     assert.equal(isaSharms.name, 'Sharms + Cardio');
     assert.ok(isaSharms.cardioNote?.includes('Zona 2'));
     assert.equal(isaSharms.exercises.some((e) => e.isCircuit && e.trackCircuitTime), true);
-    assert.equal(isaSharms.exercises.some((e) => e.progression.type === 'timed_reps'), true);
+    assert.equal(
+      isaSharms.exercises.every(
+        (e) => !('targetRpe' in e.progression) || e.progression.targetRpe <= 8.5,
+      ),
+      true,
+    );
 
-    // Verify Cluster Set on BL + U + LA + SH -> RDL Cable
-    assert.equal(p2Routines[1]!.days[0]!.exercises[2]!.progression.type, 'cluster_set');
+    // Verify ACSM 2026 compound-first ordering on BL + U + LA + SH -> Upper Body (DB Press first)
+    assert.equal(p2Routines[1]!.days[1]!.exercises[0]!.exerciseId, 'ex-full-rom-db-press');
 
     const beastSlayer = p1Routines[0]!;
     assert.deepEqual(

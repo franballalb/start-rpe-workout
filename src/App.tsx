@@ -76,12 +76,65 @@ interface DraftSet {
   type: SetType;
   label: string;
   weight: number;
+  weightText: string;
   addedWeight?: number;
   reps: number;
+  repsText: string;
   rpe: number;
   repQuality: RepQuality;
   durationSeconds?: number;
+  durationText?: string;
   done: boolean;
+}
+
+function parseDecimalInput(raw: string): number | null {
+  const normalized = raw.replace(',', '.').trim();
+  if (!normalized || normalized === '.' || normalized === '-') return null;
+  const n = Number(normalized);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function parseIntegerInput(raw: string): number | null {
+  const cleaned = raw.trim();
+  if (!cleaned) return null;
+  const n = Number.parseInt(cleaned, 10);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function formatNumInput(n: number): string {
+  return Number.isFinite(n) ? String(n) : '0';
+}
+
+function loadSavedDraft(key: string): Record<string, DraftSet[]> | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, DraftSet[]>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveDraftToStorage(key: string, value: Record<string, DraftSet[]>): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Ignore storage quota or private mode restrictions
+  }
+}
+
+function clearDraftFromStorage(key: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 const RPE_OPTIONS = [6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0];
@@ -195,7 +248,10 @@ function BevelRing({
 }
 
 export function App() {
-  const repoRef = useRef(createBrowserWorkoutRepository());
+  const repoRef = useRef<ReturnType<typeof createBrowserWorkoutRepository> | null>(null);
+  if (!repoRef.current) {
+    repoRef.current = createBrowserWorkoutRepository();
+  }
   const repo = repoRef.current;
 
   const [ready, setReady] = useState(false);
@@ -214,6 +270,11 @@ export function App() {
     Record<string, ProgressionRecommendation>
   >({});
   const [drafts, setDrafts] = useState<Record<string, DraftSet[]>>({});
+  const [isSavingSession, setIsSavingSession] = useState(false);
+  const [lastSavedInfo, setLastSavedInfo] = useState<{
+    dayName: string;
+    setCount: number;
+  } | null>(null);
   const [toast, setToast] = useState<string>('');
 
   // Beast Slayer Session Tools: Stopwatch (60-90 min) + Rest Timer + Deload -10%
@@ -359,26 +420,31 @@ export function App() {
       urlImportPayload = params.get('import');
     }
     void (async () => {
-      await repo.initialize();
-      if (urlImportPayload) {
-        try {
-          const activeId = await repo.getActiveProfileId();
-          const parsed = parseHealthUrlPayload(urlImportPayload);
-          const summary = await repo.importAppleHealthData(activeId, parsed, { autoMatch: true });
-          setTab('health');
-          notify(
-            `Apple Watch sincronizado: ${summary.workoutsAdded + summary.workoutsUpdated} entreno(s)${summary.workoutsAutoLinked > 0 ? ` (${summary.workoutsAutoLinked} vinculado)` : ''} · ${summary.dailyHealthUpserted} día(s) de salud.`,
-          );
-          if (typeof window !== 'undefined' && window.history?.replaceState) {
-            const cleanUrl = `${window.location.pathname}?tab=health`;
-            window.history.replaceState({}, '', cleanUrl);
+      try {
+        await repo.initialize();
+        if (urlImportPayload) {
+          try {
+            const activeId = await repo.getActiveProfileId();
+            const parsed = parseHealthUrlPayload(urlImportPayload);
+            const summary = await repo.importAppleHealthData(activeId, parsed, { autoMatch: true });
+            setTab('health');
+            notify(
+              `Apple Watch sincronizado: ${summary.workoutsAdded + summary.workoutsUpdated} entreno(s)${summary.workoutsAutoLinked > 0 ? ` (${summary.workoutsAutoLinked} vinculado)` : ''} · ${summary.dailyHealthUpserted} día(s) de salud.`,
+            );
+            if (typeof window !== 'undefined' && window.history?.replaceState) {
+              const cleanUrl = `${window.location.pathname}?tab=health`;
+              window.history.replaceState({}, '', cleanUrl);
+            }
+          } catch (err) {
+            notify(err instanceof Error ? err.message : 'Error al importar desde Atajo de iPhone.');
           }
-        } catch (err) {
-          notify(err instanceof Error ? err.message : 'Error al importar desde Atajo de iPhone.');
         }
+        await refreshData();
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'Error al inicializar almacenamiento local.');
+      } finally {
+        setReady(true);
       }
-      await refreshData();
-      setReady(true);
     })();
   }, [repo, refreshData, notify]);
 
@@ -481,6 +547,29 @@ export function App() {
     });
   }, [exercises, catalogSearch, catalogMuscle]);
 
+  const draftStorageKey = useMemo(() => {
+    if (!activeProfile || !activeRoutine || !activeDay) return '';
+    return `start-rpe-draft:${activeProfile.id}:${activeRoutine.id}:${activeDay.id}:${sessionDeload ? 'deload' : 'normal'}`;
+  }, [activeProfile?.id, activeRoutine?.id, activeDay?.id, sessionDeload]);
+
+  const activeDayExerciseSig = useMemo(
+    () => (activeDay ? activeDay.exercises.map((e) => e.id).join(',') : ''),
+    [activeDay],
+  );
+
+  const updateDrafts = useCallback(
+    (updater: (prev: Record<string, DraftSet[]>) => Record<string, DraftSet[]>) => {
+      setDrafts((prev) => {
+        const next = updater(prev);
+        if (draftStorageKey) {
+          saveDraftToStorage(draftStorageKey, next);
+        }
+        return next;
+      });
+    },
+    [draftStorageKey],
+  );
+
   // Recalcula recomendaciones y borrador inicial al cambiar perfil, rutina, día o Modo Descarga
   useEffect(() => {
     if (!ready || !activeProfile || !activeRoutine || !activeDay) return;
@@ -488,7 +577,7 @@ export function App() {
 
     void (async () => {
       const nextRecs: Record<string, ProgressionRecommendation> = {};
-      const nextDrafts: Record<string, DraftSet[]> = {};
+      const defaultDrafts: Record<string, DraftSet[]> = {};
 
       for (const re of activeDay.exercises) {
         const rec = await repo.getExerciseRecommendation(
@@ -510,13 +599,17 @@ export function App() {
             rec.suggestedBackoffWeight ??
             calculateBackoffWeight(baseWeight, activeProfile.weightUnit, re.progression.backoffPercent);
           const boCount = rec.suggestedBackoffSets ?? re.progression.minBackoffSets;
+          const topReps = rec.suggestedRepRange.min;
+          const boReps = rec.suggestedBackoffReps ?? rec.suggestedRepRange.min;
           const rows: DraftSet[] = [
             {
               id: `${re.id}-top`,
               type: 'top_set',
               label: 'Top',
               weight: baseWeight,
-              reps: rec.suggestedRepRange.min,
+              weightText: formatNumInput(baseWeight),
+              reps: topReps,
+              repsText: formatNumInput(topReps),
               rpe: targetRpe,
               repQuality: 'clean',
               done: false,
@@ -528,45 +621,56 @@ export function App() {
               type: 'backoff',
               label: `BO ${i}`,
               weight: boWeight,
-              reps: rec.suggestedBackoffReps ?? rec.suggestedRepRange.min,
+              weightText: formatNumInput(boWeight),
+              reps: boReps,
+              repsText: formatNumInput(boReps),
               rpe: Math.min(9.0, targetRpe),
               repQuality: 'clean',
               done: false,
             });
           }
-          nextDrafts[re.id] = rows;
+          defaultDrafts[re.id] = rows;
         } else if (re.progression.type === 'timed_reps') {
-          nextDrafts[re.id] = [
+          const dur = rec.suggestedDurationSeconds ?? re.initialTimeSeconds ?? 90;
+          const minReps = rec.suggestedRepRange.min;
+          defaultDrafts[re.id] = [
             {
               id: `${re.id}-timed-1`,
               type: 'timed_challenge',
               label: 'Reto',
               weight: baseWeight,
-              reps: rec.suggestedRepRange.min,
+              weightText: formatNumInput(baseWeight),
+              reps: minReps,
+              repsText: formatNumInput(minReps),
               rpe: targetRpe,
               repQuality: 'clean',
-              durationSeconds: rec.suggestedDurationSeconds ?? re.initialTimeSeconds ?? 90,
+              durationSeconds: dur,
+              durationText: formatNumInput(dur),
               done: false,
             },
           ];
         } else if (re.progression.type === 'cluster_set') {
-          nextDrafts[re.id] = [
+          const dur = re.progression.durationMinutes * 60;
+          defaultDrafts[re.id] = [
             {
               id: `${re.id}-cluster-1`,
               type: 'cluster',
               label: 'Cluster',
               weight: baseWeight,
+              weightText: formatNumInput(baseWeight),
               reps: 30,
+              repsText: '30',
               rpe: targetRpe,
               repQuality: 'clean',
-              durationSeconds: re.progression.durationMinutes * 60,
+              durationSeconds: dur,
+              durationText: formatNumInput(dur),
               done: false,
             },
           ];
         } else {
           const count = rec.suggestedSets;
           const defaultReps = re.initialRepsPreset ?? rec.suggestedRepRange.min;
-          nextDrafts[re.id] = Array.from({ length: count }, (_, i) => {
+          defaultDrafts[re.id] = Array.from({ length: count }, (_, i) => {
             const setW = rec.suggestedPerSetWeights?.[i] ?? baseWeight;
             const addedW =
               exInfo?.isWeightedCalisthenics && bw > 0
@@ -577,8 +681,10 @@ export function App() {
               type: re.progression.type === 'myorep_match' && i > 0 ? 'myorep_match' : 'working',
               label: `S${i + 1}`,
               weight: setW,
+              weightText: formatNumInput(setW),
               addedWeight: addedW,
               reps: defaultReps,
+              repsText: formatNumInput(defaultReps),
               rpe: targetRpe,
               repQuality: 'clean',
               done: false,
@@ -587,16 +693,59 @@ export function App() {
         }
       }
 
+      // Restaurar borrador en progreso desde localStorage si existe para este día
+      const savedDraft = draftStorageKey ? loadSavedDraft(draftStorageKey) : null;
+      const mergedDrafts: Record<string, DraftSet[]> = {};
+      for (const re of activeDay.exercises) {
+        const savedRows = savedDraft?.[re.id];
+        if (Array.isArray(savedRows) && savedRows.length > 0) {
+          mergedDrafts[re.id] = savedRows.map((row, idx) => ({
+            ...row,
+            weight: Number.isFinite(row.weight) ? row.weight : 0,
+            weightText:
+              typeof row.weightText === 'string'
+                ? row.weightText
+                : formatNumInput(Number.isFinite(row.weight) ? row.weight : 0),
+            reps: Number.isFinite(row.reps) ? row.reps : 0,
+            repsText:
+              typeof row.repsText === 'string'
+                ? row.repsText
+                : formatNumInput(Number.isFinite(row.reps) ? row.reps : 0),
+            durationText:
+              row.durationSeconds !== undefined
+                ? typeof row.durationText === 'string'
+                  ? row.durationText
+                  : formatNumInput(row.durationSeconds)
+                : row.durationText,
+            label: row.label || `S${idx + 1}`,
+          }));
+        } else {
+          mergedDrafts[re.id] = defaultDrafts[re.id] ?? [];
+        }
+      }
+
       if (!cancelled) {
         setRecommendations(nextRecs);
-        setDrafts(nextDrafts);
+        setDrafts(mergedDrafts);
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [ready, activeProfile, activeRoutine, activeDay, sessions.length, sessionDeload, repo, exerciseById]);
+  }, [
+    ready,
+    activeProfile?.id,
+    activeProfile?.weightUnit,
+    activeProfile?.bodyweight,
+    activeRoutine?.id,
+    activeDay?.id,
+    activeDayExerciseSig,
+    sessions.length,
+    sessionDeload,
+    draftStorageKey,
+    repo,
+  ]);
 
   const handleQuickProfileSwitch = async () => {
     if (profiles.length < 2) return;
@@ -604,12 +753,14 @@ export function App() {
     const next = profiles[(idx + 1) % profiles.length]!;
     await repo.setActiveProfile(next.id);
     setSessionDeload(false);
+    setLastSavedInfo(null);
     await refreshData();
     notify(`Perfil activo: ${next.name} (${next.weightUnit})`);
   };
 
   const handleActivateRoutine = async (routineId: string, dayId?: string) => {
     await repo.updateRoutine(routineId, { active: true });
+    setLastSavedInfo(null);
     await refreshData();
     if (dayId) setSelectedDayId(dayId);
     setTab('entrenar');
@@ -617,66 +768,110 @@ export function App() {
   };
 
   const handleSaveSession = async () => {
-    if (!activeProfile || !activeRoutine || !activeDay) return;
+    if (!activeProfile || !activeRoutine || !activeDay || isSavingSession) return;
 
-    const session = await repo.startSession({
-      profileId: activeProfile.id,
-      routineId: activeRoutine.id,
-      routineDayId: activeDay.id,
-      unit: activeProfile.weightUnit,
-      isDeload: sessionDeload,
-    });
+    setIsSavingSession(true);
+    let createdSessionId: string | null = null;
+    try {
+      const setInputs: Array<Parameters<typeof repo.logSet>[1]> = [];
+      for (const re of activeDay.exercises) {
+        const rows = drafts[re.id] ?? [];
+        const doneRows = rows.filter((r) => r.done);
+        const toLog = doneRows.length > 0 ? doneRows : rows;
+        const exInfo = exerciseById.get(re.exerciseId);
 
-    let count = 0;
-    for (const re of activeDay.exercises) {
-      const rows = drafts[re.id] ?? [];
-      const doneRows = rows.filter((r) => r.done);
-      const toLog = doneRows.length > 0 ? doneRows : rows;
-      const exInfo = exerciseById.get(re.exerciseId);
+        for (let i = 0; i < toLog.length; i++) {
+          const r = toLog[i]!;
+          const parsedReps = parseIntegerInput(r.repsText) ?? r.reps;
+          if (!Number.isFinite(parsedReps) || parsedReps <= 0) continue;
 
-      for (let i = 0; i < toLog.length; i++) {
-        const r = toLog[i]!;
-        if (r.reps <= 0) continue;
-        const bw =
-          exInfo?.isWeightedCalisthenics && activeProfile.bodyweight
-            ? activeProfile.bodyweight
-            : undefined;
-        await repo.logSet(session.id, {
-          routineExerciseId: re.id,
-          exerciseId: re.exerciseId,
-          setIndex: i + 1,
-          type: r.type,
-          weight: r.weight,
-          bodyweight: bw,
-          addedWeight: bw !== undefined ? r.addedWeight ?? 0 : undefined,
-          reps: r.reps,
-          rpe: r.rpe,
-          repQuality: r.repQuality,
-          durationSeconds: r.durationSeconds,
-        });
-        count += 1;
+          const parsedWeight = parseDecimalInput(r.weightText) ?? r.weight;
+          const safeWeight = Number.isFinite(parsedWeight) && parsedWeight >= 0 ? parsedWeight : 0;
+          const parsedDur =
+            r.durationText !== undefined
+              ? parseIntegerInput(r.durationText) ?? r.durationSeconds
+              : r.durationSeconds;
+
+          const bw =
+            exInfo?.isWeightedCalisthenics && activeProfile.bodyweight
+              ? activeProfile.bodyweight
+              : undefined;
+          const addedW =
+            bw !== undefined
+              ? Math.max(0, Number((safeWeight - bw).toFixed(1)))
+              : undefined;
+
+          setInputs.push({
+            routineExerciseId: re.id,
+            exerciseId: re.exerciseId,
+            setIndex: i + 1,
+            type: r.type,
+            weight: safeWeight,
+            bodyweight: bw,
+            addedWeight: addedW,
+            reps: parsedReps,
+            rpe: Number.isFinite(r.rpe) ? r.rpe : 8.5,
+            repQuality: r.repQuality,
+            durationSeconds: parsedDur,
+          });
+        }
       }
-    }
 
-    if (count === 0) {
-      await repo.deleteSession(session.id);
-      notify('Registra al menos una serie antes de guardar.');
-      return;
-    }
+      if (setInputs.length === 0) {
+        notify('Registra al menos una serie con repeticiones > 0 antes de guardar.');
+        return;
+      }
 
-    await repo.completeSession(session.id, {
-      advanceTopSetWeeks: !sessionDeload,
-      elapsedSeconds: stopwatchSec > 0 ? stopwatchSec : undefined,
-      isDeload: sessionDeload,
-    });
-    const autoLinked = await repo.autoLinkWatchWorkouts(activeProfile.id);
-    setStopwatchRunning(false);
-    setStopwatchSec(0);
-    setSessionDeload(false);
-    await refreshData();
-    notify(
-      `Sesión "${activeDay.name}" guardada (${count} series${sessionDeload ? ' · Descarga' : ''}${autoLinked > 0 ? ' · Apple Watch vinculado' : ''}).`,
-    );
+      const session = await repo.startSession({
+        profileId: activeProfile.id,
+        routineId: activeRoutine.id,
+        routineDayId: activeDay.id,
+        unit: activeProfile.weightUnit,
+        isDeload: sessionDeload,
+      });
+      createdSessionId = session.id;
+
+      await repo.logSets(session.id, setInputs);
+      await repo.completeSession(session.id, {
+        advanceTopSetWeeks: !sessionDeload,
+        elapsedSeconds: stopwatchSec > 0 ? stopwatchSec : undefined,
+        isDeload: sessionDeload,
+      });
+
+      let autoLinked = 0;
+      try {
+        autoLinked = await repo.autoLinkWatchWorkouts(activeProfile.id);
+      } catch {
+        // Vincular Apple Watch nunca debe impedir guardar la sesión de fuerza
+      }
+
+      if (draftStorageKey) {
+        clearDraftFromStorage(draftStorageKey);
+      }
+      setStopwatchRunning(false);
+      setStopwatchSec(0);
+      setSessionDeload(false);
+      setLastSavedInfo({ dayName: activeDay.name, setCount: setInputs.length });
+      await refreshData();
+      notify(
+        `Sesión "${activeDay.name}" guardada (${setInputs.length} series${sessionDeload ? ' · Descarga' : ''}${autoLinked > 0 ? ' · Apple Watch vinculado' : ''}).`,
+      );
+    } catch (err) {
+      if (createdSessionId) {
+        try {
+          await repo.deleteSession(createdSessionId);
+        } catch {
+          // Ignore cleanup error
+        }
+      }
+      notify(
+        err instanceof Error
+          ? `No se pudo guardar: ${err.message}`
+          : 'Error al guardar la sesión. Intenta de nuevo.',
+      );
+    } finally {
+      setIsSavingSession(false);
+    }
   };
 
   const healthOverview = useMemo(
@@ -1661,7 +1856,7 @@ export function App() {
                                   aria-label="Completar serie"
                                   onClick={() => {
                                     const nextDone = !row.done;
-                                    setDrafts((prev) => ({
+                                    updateDrafts((prev) => ({
                                       ...prev,
                                       [re.id]: (prev[re.id] ?? []).map((item, i) =>
                                         i === idx ? { ...item, done: nextDone } : item,
@@ -1678,39 +1873,100 @@ export function App() {
                                 </button>
                                 <input
                                   className="set-input"
-                                  type="number"
-                                  step="0.5"
-                                  value={row.weight}
+                                  type="text"
+                                  inputMode="decimal"
+                                  autoComplete="off"
+                                  aria-label={`Peso serie ${idx + 1}`}
+                                  placeholder="0"
+                                  value={row.weightText}
+                                  onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) => {
-                                    const val = parseFloat(e.target.value) || 0;
-                                    setDrafts((prev) => {
+                                    const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                    const parsed = parseDecimalInput(raw);
+                                    updateDrafts((prev) => {
                                       const list = [...(prev[re.id] ?? [])];
-                                      list[idx] = { ...list[idx]!, weight: val };
-                                      if (re.progression.type === 'top_set_backoff' && idx === 0) {
+                                      const current = list[idx]!;
+                                      const nextWeight = parsed !== null ? parsed : current.weight;
+                                      list[idx] = {
+                                        ...current,
+                                        weightText: raw,
+                                        weight: raw.trim() === '' ? 0 : nextWeight,
+                                      };
+                                      if (
+                                        re.progression.type === 'top_set_backoff' &&
+                                        idx === 0 &&
+                                        parsed !== null
+                                      ) {
                                         const bo = calculateBackoffWeight(
-                                          val,
+                                          parsed,
                                           activeProfile.weightUnit,
                                           re.progression.backoffPercent,
                                         );
                                         for (let j = 1; j < list.length; j++) {
-                                          list[j] = { ...list[j]!, weight: bo };
+                                          list[j] = {
+                                            ...list[j]!,
+                                            weight: bo,
+                                            weightText: formatNumInput(bo),
+                                          };
                                         }
                                       }
+                                      return { ...prev, [re.id]: list };
+                                    });
+                                  }}
+                                  onBlur={() => {
+                                    updateDrafts((prev) => {
+                                      const list = [...(prev[re.id] ?? [])];
+                                      const current = list[idx];
+                                      if (!current) return prev;
+                                      const parsed = parseDecimalInput(current.weightText);
+                                      const normalized = parsed !== null ? parsed : 0;
+                                      list[idx] = {
+                                        ...current,
+                                        weight: normalized,
+                                        weightText: formatNumInput(normalized),
+                                      };
                                       return { ...prev, [re.id]: list };
                                     });
                                   }}
                                 />
                                 <input
                                   className="set-input"
-                                  type="number"
-                                  value={row.reps}
+                                  type="text"
+                                  inputMode="numeric"
+                                  autoComplete="off"
+                                  aria-label={`Reps serie ${idx + 1}`}
+                                  placeholder="0"
+                                  value={row.repsText}
+                                  onFocus={(e) => e.currentTarget.select()}
                                   onChange={(e) => {
-                                    const val = parseInt(e.target.value, 10) || 0;
-                                    setDrafts((prev) => ({
+                                    const raw = e.target.value.replace(/[^0-9]/g, '');
+                                    const parsed = parseIntegerInput(raw);
+                                    updateDrafts((prev) => ({
                                       ...prev,
                                       [re.id]: (prev[re.id] ?? []).map((item, i) =>
-                                        i === idx ? { ...item, reps: val } : item,
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              repsText: raw,
+                                              reps: parsed !== null ? parsed : 0,
+                                            }
+                                          : item,
                                       ),
+                                    }));
+                                  }}
+                                  onBlur={() => {
+                                    updateDrafts((prev) => ({
+                                      ...prev,
+                                      [re.id]: (prev[re.id] ?? []).map((item, i) => {
+                                        if (i !== idx) return item;
+                                        const parsed = parseIntegerInput(item.repsText);
+                                        const normalized = parsed !== null ? parsed : 0;
+                                        return {
+                                          ...item,
+                                          reps: normalized,
+                                          repsText: formatNumInput(normalized),
+                                        };
+                                      }),
                                     }));
                                   }}
                                 />
@@ -1719,7 +1975,7 @@ export function App() {
                                   value={row.rpe.toFixed(1)}
                                   onChange={(e) => {
                                     const val = parseFloat(e.target.value) || 8;
-                                    setDrafts((prev) => ({
+                                    updateDrafts((prev) => ({
                                       ...prev,
                                       [re.id]: (prev[re.id] ?? []).map((item, i) =>
                                         i === idx ? { ...item, rpe: val } : item,
@@ -1737,9 +1993,10 @@ export function App() {
                                   type="button"
                                   className="del-btn"
                                   aria-label="Eliminar serie"
+                                  disabled={rows.length <= 1}
                                   onClick={() => {
                                     if (rows.length <= 1) return;
-                                    setDrafts((prev) => ({
+                                    updateDrafts((prev) => ({
                                       ...prev,
                                       [re.id]: (prev[re.id] ?? []).filter((_, i) => i !== idx),
                                     }));
@@ -1754,7 +2011,7 @@ export function App() {
                                   type="button"
                                   className={`quality-btn ${row.repQuality}`}
                                   onClick={() => {
-                                    setDrafts((prev) => ({
+                                    updateDrafts((prev) => ({
                                       ...prev,
                                       [re.id]: (prev[re.id] ?? []).map((item, i) =>
                                         i === idx
@@ -1776,14 +2033,23 @@ export function App() {
                                     <span>Tiempo (s)</span>
                                     <input
                                       className="inline-sec-input"
-                                      type="number"
-                                      value={row.durationSeconds ?? 90}
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={row.durationText ?? formatNumInput(row.durationSeconds ?? 90)}
+                                      onFocus={(e) => e.currentTarget.select()}
                                       onChange={(e) => {
-                                        const sec = parseInt(e.target.value, 10) || 0;
-                                        setDrafts((prev) => ({
+                                        const raw = e.target.value.replace(/[^0-9]/g, '');
+                                        const sec = parseIntegerInput(raw);
+                                        updateDrafts((prev) => ({
                                           ...prev,
                                           [re.id]: (prev[re.id] ?? []).map((item, i) =>
-                                            i === idx ? { ...item, durationSeconds: sec } : item,
+                                            i === idx
+                                              ? {
+                                                  ...item,
+                                                  durationText: raw,
+                                                  durationSeconds: sec !== null ? sec : 0,
+                                                }
+                                              : item,
                                           ),
                                         }));
                                       }}
@@ -1819,7 +2085,9 @@ export function App() {
                             className="add-set-btn"
                             onClick={() => {
                               const last = rows[rows.length - 1];
-                              setDrafts((prev) => ({
+                              const nextW = last?.weight ?? 0;
+                              const nextR = last?.reps ?? 10;
+                              updateDrafts((prev) => ({
                                 ...prev,
                                 [re.id]: [
                                   ...(prev[re.id] ?? []),
@@ -1830,9 +2098,11 @@ export function App() {
                                         ? 'backoff'
                                         : 'working',
                                     label: `S${rows.length + 1}`,
-                                    weight: last?.weight ?? 0,
-                                    reps: last?.reps ?? 10,
-                                    rpe: Math.min(9.0, last?.rpe ?? 8),
+                                    weight: nextW,
+                                    weightText: formatNumInput(nextW),
+                                    reps: nextR,
+                                    repsText: formatNumInput(nextR),
+                                    rpe: Math.min(8.5, last?.rpe ?? 8.5),
                                     repQuality: 'clean',
                                     done: false,
                                   },
@@ -1855,12 +2125,29 @@ export function App() {
                   </div>
                 )}
 
+                {lastSavedInfo && (
+                  <div className="saved-session-banner" role="status">
+                    <span>
+                      ✓ <strong>{lastSavedInfo.dayName}</strong> guardada ({lastSavedInfo.setCount}{' '}
+                      series)
+                    </span>
+                    <button
+                      type="button"
+                      className="text-link"
+                      onClick={() => setTab('historial')}
+                    >
+                      Ver historial →
+                    </button>
+                  </div>
+                )}
+
                 <button
                   className="btn-primary-green full"
                   type="button"
+                  disabled={isSavingSession}
                   onClick={() => void handleSaveSession()}
                 >
-                  Finalizar y guardar sesión
+                  {isSavingSession ? 'Guardando sesión...' : 'Finalizar y guardar sesión'}
                 </button>
               </>
             )}

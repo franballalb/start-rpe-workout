@@ -433,7 +433,7 @@ describe('Beast Slayer ACSM 2026 Split & Migration', () => {
     });
     assert.deepEqual(pushDayIndexes, [0, 3]); // Only Day 1 (Upper 1) and Day 4 (Push & Tríceps)
 
-    // Verify one-time migration upgrades a legacy Beast Slayer while preserving existing sessions
+    // Verify one-time migration upgrades legacy routines while preserving existing sessions
     const legacySession = await repo.startSession({
       profileId: PROFILE_1_ID,
       routineId: bs.id,
@@ -443,7 +443,7 @@ describe('Beast Slayer ACSM 2026 Split & Migration', () => {
       ...bs,
       days: [{ id: 'day-bs-1', name: 'Day 1 - Bull Stomp', order: 1, exercises: [] }],
     });
-    await adapter.setMeta('migratedBeastSlayerAcsm2026', false);
+    await adapter.setMeta('migratedAllRoutinesAcsm2026', false);
 
     await repo.initialize('2026-12-26T01:00:00.000Z');
     const migrated = await repo.getActiveRoutine(PROFILE_1_ID);
@@ -452,6 +452,66 @@ describe('Beast Slayer ACSM 2026 Split & Migration', () => {
     const sessions = await repo.listSessionsByProfile(PROFILE_1_ID);
     assert.equal(sessions.length, 1);
     assert.equal(sessions[0]?.id, legacySession.id);
+  });
+
+  it('keeps all 7 built-in routines (Profile 1 & Profile 2 Isa) within ACSM 2026 RPE <= 8.5 and saves sessions atomically via logSets', async () => {
+    const repo = new WorkoutRepository(new MemoryStorageAdapter());
+    await repo.initialize('2026-12-26T00:00:00.000Z');
+
+    const p1 = await repo.listRoutinesByProfile(PROFILE_1_ID);
+    const p2 = await repo.listRoutinesByProfile(PROFILE_2_ID);
+    const allRoutines = [...p1, ...p2];
+    assert.equal(allRoutines.length, 7);
+
+    for (const routine of allRoutines) {
+      for (const day of routine.days) {
+        for (const re of day.exercises) {
+          if ('targetRpe' in re.progression) {
+            assert.ok(
+              re.progression.targetRpe <= 8.5,
+              `${routine.name} / ${day.name} / ${re.customLabel} exceeds RPE 8.5`,
+            );
+          }
+        }
+      }
+    }
+
+    // Verify atomic batch logSets saves all sets in one shot for Profile 2 (Isa)
+    const isaActive = (await repo.getActiveRoutine(PROFILE_2_ID))!;
+    const isaDay = isaActive.days[0]!;
+    const s = await repo.startSession({
+      profileId: PROFILE_2_ID,
+      routineId: isaActive.id,
+      routineDayId: isaDay.id,
+      unit: 'kg',
+    });
+    const created = await repo.logSets(s.id, [
+      {
+        routineExerciseId: isaDay.exercises[0]!.id,
+        exerciseId: isaDay.exercises[0]!.exerciseId,
+        setIndex: 1,
+        type: 'working',
+        weight: 62.5,
+        reps: 8,
+        rpe: 8.5,
+        repQuality: 'clean',
+      },
+      {
+        routineExerciseId: isaDay.exercises[0]!.id,
+        exerciseId: isaDay.exercises[0]!.exerciseId,
+        setIndex: 2,
+        type: 'working',
+        weight: 62.5,
+        reps: 8,
+        rpe: 8.5,
+        repQuality: 'clean',
+      },
+    ]);
+    assert.equal(created.length, 2);
+    const completed = await repo.completeSession(s.id, { elapsedSeconds: 2700 });
+    assert.equal(completed.sets.length, 2);
+    assert.equal(completed.sets[0]?.weight, 62.5);
+    assert.ok(completed.completedAt);
   });
 });
 

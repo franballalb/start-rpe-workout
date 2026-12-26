@@ -1,6 +1,5 @@
 import { BASE_EXERCISE_CATALOG } from '../data/exerciseCatalog.ts';
 import {
-  createBeastSlayerRoutine,
   createInitialProfiles,
   createInitialRoutines,
   PROFILE_1_ID,
@@ -177,6 +176,7 @@ export class WorkoutRepository {
       });
       await this.adapter.setMeta('seededDietP1', true);
       await this.adapter.setMeta('migratedBeastSlayerAcsm2026', true);
+      await this.adapter.setMeta('migratedAllRoutinesAcsm2026', true);
       return;
     }
 
@@ -201,19 +201,25 @@ export class WorkoutRepository {
       await this.adapter.setMeta('seededDietP1', true);
     }
 
-    // Migración única: reemplaza Beast Slayer por el split optimizado ACSM 2026 sin tocar historial/sesiones
-    const migratedBeastSlayer = await this.adapter.getMeta<boolean>('migratedBeastSlayerAcsm2026');
-    if (!migratedBeastSlayer && existingProfiles.some((p) => p.id === PROFILE_1_ID)) {
-      const existingBs = await this.adapter.getById(
-        'routines',
-        `routine-beast-slayer-${PROFILE_1_ID}`,
-      );
-      if (existingBs) {
-        const updatedBs = createBeastSlayerRoutine(PROFILE_1_ID, nowIso, existingBs.active);
-        updatedBs.createdAt = existingBs.createdAt;
-        await this.adapter.put('routines', updatedBs);
+    // Migración única ACSM 2026: actualiza las rutinas precargadas (Perfil 1 y Perfil 2 Isa)
+    // preservando estado activo, rutinas personalizadas/generadas y todo el historial de sesiones.
+    const migratedAllAcsm = await this.adapter.getMeta<boolean>('migratedAllRoutinesAcsm2026');
+    if (!migratedAllAcsm) {
+      const freshBuiltins = createInitialRoutines(nowIso);
+      const existingProfileIds = new Set(existingProfiles.map((p) => p.id));
+      for (const fresh of freshBuiltins) {
+        if (!existingProfileIds.has(fresh.profileId)) continue;
+        const existing = await this.adapter.getById('routines', fresh.id);
+        if (existing) {
+          await this.adapter.put('routines', {
+            ...fresh,
+            active: existing.active,
+            createdAt: existing.createdAt,
+          });
+        }
       }
       await this.adapter.setMeta('migratedBeastSlayerAcsm2026', true);
+      await this.adapter.setMeta('migratedAllRoutinesAcsm2026', true);
     }
 
     const activeProfileId = await this.adapter.getMeta<string>('activeProfileId');
@@ -752,6 +758,58 @@ export class WorkoutRepository {
       sets: [...session.sets, setLog],
     });
     return setLog;
+  }
+
+  /**
+   * Registra múltiples series en una sola transacción atómica para evitar
+   * docenas de escrituras secuenciales en IndexedDB móvil.
+   */
+  async logSets(sessionId: string, inputs: readonly LogSetInput[]): Promise<SetLog[]> {
+    if (inputs.length === 0) return [];
+    const session = await this.getSession(sessionId);
+    if (!session) {
+      throw new Error(`Sesión no encontrada: "${sessionId}"`);
+    }
+
+    const countsByRe = new Map<string, number>();
+    for (const s of session.sets) {
+      countsByRe.set(s.routineExerciseId, (countsByRe.get(s.routineExerciseId) ?? 0) + 1);
+    }
+
+    const nowIso = new Date().toISOString();
+    const created: SetLog[] = inputs.map((input) => {
+      const prevCount = countsByRe.get(input.routineExerciseId) ?? 0;
+      const nextIndex = input.setIndex ?? prevCount + 1;
+      countsByRe.set(input.routineExerciseId, Math.max(prevCount + 1, nextIndex));
+
+      const effectiveWeight =
+        typeof input.bodyweight === 'number' && typeof input.addedWeight === 'number'
+          ? Number((input.bodyweight + input.addedWeight).toFixed(2))
+          : input.weight;
+
+      return {
+        id: generateId('set'),
+        routineExerciseId: input.routineExerciseId,
+        exerciseId: input.exerciseId,
+        setIndex: nextIndex,
+        type: input.type,
+        weight: effectiveWeight,
+        bodyweight: input.bodyweight,
+        addedWeight: input.addedWeight,
+        reps: input.reps,
+        rpe: input.rpe,
+        repQuality: input.repQuality,
+        durationSeconds: input.durationSeconds,
+        notes: input.notes,
+        completedAt: input.completedAt ?? nowIso,
+      };
+    });
+
+    await this.adapter.put('sessions', {
+      ...session,
+      sets: [...session.sets, ...created],
+    });
+    return created;
   }
 
   async updateSet(

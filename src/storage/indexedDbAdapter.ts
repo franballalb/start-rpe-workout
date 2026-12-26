@@ -91,7 +91,14 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
       };
 
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error ?? new Error('No se pudo abrir IndexedDB'));
+      request.onerror = () => {
+        this.dbPromise = null;
+        reject(request.error ?? new Error('No se pudo abrir IndexedDB'));
+      };
+      request.onblocked = () => {
+        this.dbPromise = null;
+        reject(new Error('IndexedDB bloqueada por otra pestaña'));
+      };
     });
 
     return this.dbPromise;
@@ -211,5 +218,184 @@ export class IndexedDbStorageAdapter implements StorageAdapter {
     metaStore.put({ key: 'activeProfileId', value: snapshot.activeProfileId });
 
     await transactionDone(tx);
+  }
+}
+
+interface LocalFallbackBlob {
+  stores: Record<StoreName, Record<string, unknown>>;
+  meta: Record<string, unknown>;
+}
+
+function emptyFallbackBlob(): LocalFallbackBlob {
+  return {
+    stores: {
+      profiles: {},
+      exercises: {},
+      routines: {},
+      sessions: {},
+      watchWorkouts: {},
+      dailyHealth: {},
+      dietPlans: {},
+    },
+    meta: {},
+  };
+}
+
+/**
+ * Fallback en localStorage + memoria para navegadores donde IndexedDB falle
+ * (modo privado de Safari, WebViews integrados o bloqueos de versión).
+ */
+export class LocalStorageFallbackAdapter implements StorageAdapter {
+  private readonly storageKey: string;
+  private cache: LocalFallbackBlob;
+
+  constructor(storageKey = `${DEFAULT_DB_NAME}:fallback`) {
+    this.storageKey = storageKey;
+    this.cache = this.load();
+  }
+
+  private load(): LocalFallbackBlob {
+    try {
+      if (typeof globalThis.localStorage !== 'undefined') {
+        const raw = globalThis.localStorage.getItem(this.storageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Partial<LocalFallbackBlob>;
+          const base = emptyFallbackBlob();
+          return {
+            stores: { ...base.stores, ...(parsed.stores ?? {}) },
+            meta: { ...(parsed.meta ?? {}) },
+          };
+        }
+      }
+    } catch {
+      // Si localStorage está bloqueado, opera en memoria sin romper la app.
+    }
+    return emptyFallbackBlob();
+  }
+
+  private persist(): void {
+    try {
+      if (typeof globalThis.localStorage !== 'undefined') {
+        globalThis.localStorage.setItem(this.storageKey, JSON.stringify(this.cache));
+      }
+    } catch {
+      // Ignora errores de cuota y conserva el estado en memoria.
+    }
+  }
+
+  async getAll<K extends StoreName>(store: K): Promise<StoreRecordMap[K][]> {
+    return Object.values(this.cache.stores[store]).map((item) =>
+      structuredClone(item),
+    ) as StoreRecordMap[K][];
+  }
+
+  async getById<K extends StoreName>(
+    store: K,
+    id: string,
+  ): Promise<StoreRecordMap[K] | undefined> {
+    const found = this.cache.stores[store][id];
+    return found === undefined ? undefined : (structuredClone(found) as StoreRecordMap[K]);
+  }
+
+  async put<K extends StoreName>(store: K, record: StoreRecordMap[K]): Promise<void> {
+    this.cache.stores[store][record.id] = structuredClone(record);
+    this.persist();
+  }
+
+  async putMany<K extends StoreName>(store: K, records: StoreRecordMap[K][]): Promise<void> {
+    for (const record of records) {
+      this.cache.stores[store][record.id] = structuredClone(record);
+    }
+    this.persist();
+  }
+
+  async delete(store: StoreName, id: string): Promise<void> {
+    delete this.cache.stores[store][id];
+    this.persist();
+  }
+
+  async clear(store: StoreName): Promise<void> {
+    this.cache.stores[store] = {};
+    this.persist();
+  }
+
+  async getMeta<T = unknown>(key: string): Promise<T | undefined> {
+    const val = this.cache.meta[key];
+    return val === undefined ? undefined : (structuredClone(val) as T);
+  }
+
+  async setMeta<T = unknown>(key: string, value: T): Promise<void> {
+    this.cache.meta[key] = structuredClone(value);
+    this.persist();
+  }
+
+  async replaceAll(snapshot: AppDatabaseSnapshot): Promise<void> {
+    const next = emptyFallbackBlob();
+    for (const p of snapshot.profiles) next.stores.profiles[p.id] = structuredClone(p);
+    for (const e of snapshot.exercises) next.stores.exercises[e.id] = structuredClone(e);
+    for (const r of snapshot.routines) next.stores.routines[r.id] = structuredClone(r);
+    for (const s of snapshot.sessions) next.stores.sessions[s.id] = structuredClone(s);
+    for (const w of snapshot.watchWorkouts ?? [])
+      next.stores.watchWorkouts[w.id] = structuredClone(w);
+    for (const h of snapshot.dailyHealth ?? [])
+      next.stores.dailyHealth[h.id] = structuredClone(h);
+    for (const d of snapshot.dietPlans ?? []) next.stores.dietPlans[d.id] = structuredClone(d);
+    next.meta.schemaVersion = snapshot.schemaVersion;
+    next.meta.activeProfileId = snapshot.activeProfileId;
+    this.cache = next;
+    this.persist();
+  }
+}
+
+/**
+ * Adaptador resiliente: usa IndexedDB por defecto y conmuta automáticamente
+ * a LocalStorageFallbackAdapter si IndexedDB falla en el dispositivo.
+ */
+export class ResilientBrowserStorageAdapter implements StorageAdapter {
+  private readonly primary: IndexedDbStorageAdapter;
+  private readonly fallback: LocalStorageFallbackAdapter;
+  private useFallback = false;
+
+  constructor(dbName = DEFAULT_DB_NAME) {
+    this.primary = new IndexedDbStorageAdapter(dbName);
+    this.fallback = new LocalStorageFallbackAdapter(`${dbName}:fallback`);
+  }
+
+  private async run<T>(op: (adapter: StorageAdapter) => Promise<T>): Promise<T> {
+    if (this.useFallback) return op(this.fallback);
+    try {
+      return await op(this.primary);
+    } catch {
+      this.useFallback = true;
+      return op(this.fallback);
+    }
+  }
+
+  getAll<K extends StoreName>(store: K): Promise<StoreRecordMap[K][]> {
+    return this.run((a) => a.getAll(store));
+  }
+  getById<K extends StoreName>(store: K, id: string): Promise<StoreRecordMap[K] | undefined> {
+    return this.run((a) => a.getById(store, id));
+  }
+  put<K extends StoreName>(store: K, record: StoreRecordMap[K]): Promise<void> {
+    return this.run((a) => a.put(store, record));
+  }
+  putMany<K extends StoreName>(store: K, records: StoreRecordMap[K][]): Promise<void> {
+    return this.run((a) => a.putMany(store, records));
+  }
+  delete(store: StoreName, id: string): Promise<void> {
+    return this.run((a) => a.delete(store, id));
+  }
+  clear(store: StoreName): Promise<void> {
+    return this.run((a) => a.clear(store));
+  }
+  getMeta<T = unknown>(key: string): Promise<T | undefined> {
+    return this.run((a) => a.getMeta<T>(key));
+  }
+  setMeta<T = unknown>(key: string, value: T): Promise<void> {
+    return this.run((a) => a.setMeta(key, value));
+  }
+  replaceAll(snapshot: AppDatabaseSnapshot): Promise<void> {
+    return this.run((a) => a.replaceAll(snapshot));
   }
 }
