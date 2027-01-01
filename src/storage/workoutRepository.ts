@@ -670,6 +670,70 @@ export class WorkoutRepository {
     return this.updateRoutine(routineId, { days: nextDays });
   }
 
+  async moveRoutineExercise(
+    routineId: string,
+    dayId: string,
+    routineExerciseId: string,
+    direction: -1 | 1,
+  ): Promise<Routine> {
+    const routine = await this.getRoutine(routineId);
+    if (!routine) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+    const dayIdx = routine.days.findIndex((d) => d.id === dayId);
+    if (dayIdx < 0) {
+      throw new Error(`Día "${dayId}" no encontrado en rutina "${routineId}".`);
+    }
+    const day = routine.days[dayIdx]!;
+    const ordered = [...day.exercises].sort((a, b) => a.order - b.order);
+    const idx = ordered.findIndex((e) => e.id === routineExerciseId);
+    if (idx < 0) return routine;
+    const targetIdx = idx + direction;
+    if (targetIdx < 0 || targetIdx >= ordered.length) return routine;
+
+    const currentItem = ordered[idx]!;
+    const swapItem = ordered[targetIdx]!;
+    ordered[idx] = swapItem;
+    ordered[targetIdx] = currentItem;
+
+    const renumbered = ordered.map((e, i) => ({ ...e, order: i + 1 }));
+    const nextDays = [...routine.days];
+    nextDays[dayIdx] = { ...day, exercises: renumbered };
+    return this.updateRoutine(routineId, { days: nextDays });
+  }
+
+  async swapRoutineExercise(
+    routineId: string,
+    dayId: string,
+    routineExerciseId: string,
+    newExerciseId: string,
+    customLabel?: string,
+  ): Promise<Routine> {
+    const routine = await this.getRoutine(routineId);
+    if (!routine) {
+      throw new Error(`Rutina no encontrada: "${routineId}"`);
+    }
+    const dayIdx = routine.days.findIndex((d) => d.id === dayId);
+    if (dayIdx < 0) {
+      throw new Error(`Día "${dayId}" no encontrado en rutina "${routineId}".`);
+    }
+    const catalogExercise = await this.getExercise(newExerciseId);
+    const day = routine.days[dayIdx]!;
+    const nextExercises = day.exercises.map((e) => {
+      if (e.id !== routineExerciseId) return e;
+      return {
+        ...e,
+        exerciseId: newExerciseId,
+        customLabel: customLabel ?? catalogExercise?.name ?? e.customLabel,
+        initialWeightKg: undefined,
+        initialWeightLb: undefined,
+      };
+    });
+    const nextDays = [...routine.days];
+    nextDays[dayIdx] = { ...day, exercises: nextExercises };
+    return this.updateRoutine(routineId, { days: nextDays });
+  }
+
   // ==================== WORKOUT SESSIONS & LOGGING ====================
 
   async listSessionsByProfile(
@@ -1421,21 +1485,22 @@ export class WorkoutRepository {
       if (session.isDeload) continue;
 
       const byRoutineEx = session.sets.filter(
-        (s) => s.routineExerciseId === routineExercise.id && s.type !== 'warmup',
+        (s) =>
+          s.routineExerciseId === routineExercise.id &&
+          s.exerciseId === routineExercise.exerciseId &&
+          s.type !== 'warmup',
       );
       if (byRoutineEx.length > 0) {
-        recentSessions.push(session.sets.filter((s) => s.routineExerciseId === routineExercise.id));
+        recentSessions.push(byRoutineEx);
         continue;
       }
 
-      // Fallback dentro del mismo perfil si cambió la rutina pero usó el mismo ejercicio
+      // Fallback dentro del mismo perfil si cambió la rutina o el slot pero usó el mismo ejercicio
       const byExerciseId = session.sets.filter(
         (s) => s.exerciseId === routineExercise.exerciseId && s.type !== 'warmup',
       );
       if (byExerciseId.length > 0) {
-        recentSessions.push(
-          session.sets.filter((s) => s.exerciseId === routineExercise.exerciseId),
-        );
+        recentSessions.push(byExerciseId);
       }
     }
 

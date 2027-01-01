@@ -178,7 +178,7 @@ enum HealthCoachEngine {
         }
 
         // 4. Nutrition (Diet PDF + Adherence)
-        let adherence = DietPDFParser.computeAdherence(plan: activeDiet, entry: todayEntry)
+        let adherence = DietPDFParser.computeAdherence(plan: activeDiet, entry: todayEntry, on: now)
         var nutritionScore: Int?
         if let diet = activeDiet {
             let goalBase = diet.goalType == .fatLoss ? 78.0 : (diet.goalType == .muscleGain ? 92.0 : 85.0)
@@ -517,6 +517,25 @@ enum HealthCoachEngine {
                         )
                     }
                 }
+            }
+        }
+
+        if let diet = activeDiet, DietPDFParser.isSunday(now) {
+            let pendingVitD = DietPDFParser.sundayOnlySupplements(for: diet).filter { supp in
+                !(todayEntry?.completedSupplements.contains(supp) ?? false)
+            }
+            if let vitD = pendingVitD.first {
+                recs.insert(
+                    CoachRecommendation(
+                        id: "sunday-vitamin-d",
+                        severity: .info,
+                        title: "☀️ Recordatorio de domingo: \(vitD)",
+                        detail: "Toma semanal (1 vez cada domingo). Tómala junto a una comida con grasas saludables para mejor absorción.",
+                        quickAction: .openDiet,
+                        quickActionLabel: "Marcar toma"
+                    ),
+                    at: 0
+                )
             }
         }
 

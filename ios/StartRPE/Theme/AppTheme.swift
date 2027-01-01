@@ -1,21 +1,117 @@
+import Observation
 import SwiftUI
 
+enum AppAppearanceMode: String, CaseIterable, Identifiable {
+    case dark = "Oscuro"
+    case light = "Claro"
+
+    var id: String { rawValue }
+
+    var colorScheme: ColorScheme {
+        self == .dark ? .dark : .light
+    }
+}
+
+enum AppAccentPreset: String, CaseIterable, Identifiable {
+    case green = "Verde"
+    case violet = "Violeta"
+    case blue = "Azul"
+    case coral = "Coral"
+    case pink = "Rosa"
+    case gold = "Dorado"
+
+    var id: String { rawValue }
+
+    var hex: UInt32 {
+        switch self {
+        case .green: return 0x28CD4F
+        case .violet: return 0x7160D1
+        case .blue: return 0x3B82F6
+        case .coral: return 0xF97316
+        case .pink: return 0xEC4899
+        case .gold: return 0xEAB308
+        }
+    }
+
+    var color: Color { Color(hex: hex) }
+
+    var prefersDarkTextOnAccent: Bool {
+        switch self {
+        case .green, .gold: return true
+        case .violet, .blue, .coral, .pink: return false
+        }
+    }
+}
+
+@Observable
+final class ThemeManager {
+    static let shared = ThemeManager()
+
+    private let modeKey = "start_rpe_appearance_mode"
+    private let accentKey = "start_rpe_accent_preset"
+
+    var appearanceMode: AppAppearanceMode {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: modeKey)
+            revision += 1
+        }
+    }
+
+    var accentPreset: AppAccentPreset {
+        didSet {
+            UserDefaults.standard.set(accentPreset.rawValue, forKey: accentKey)
+            revision += 1
+        }
+    }
+
+    var revision: Int = 0
+
+    var isLight: Bool { appearanceMode == .light }
+
+    private init() {
+        if let raw = UserDefaults.standard.string(forKey: modeKey),
+           let parsed = AppAppearanceMode(rawValue: raw) {
+            self.appearanceMode = parsed
+        } else {
+            self.appearanceMode = .dark
+        }
+        if let raw = UserDefaults.standard.string(forKey: accentKey),
+           let parsed = AppAccentPreset(rawValue: raw) {
+            self.accentPreset = parsed
+        } else {
+            self.accentPreset = .green
+        }
+    }
+}
+
 enum AppTheme {
-    static let bgPage = Color(hex: 0x000000)
-    static let bgScreen = Color(hex: 0x101010)
-    static let bgCard = Color(hex: 0x151515)
-    static let bgChip = Color(hex: 0x1E1E1E)
-    static let bgSurface = Color(hex: 0x222222)
-    static let bgRow = Color(hex: 0x2A2A2A)
-    static let bgForest = Color(hex: 0x253129)
-    static let bgProg = Color(hex: 0x26342D)
-    static let bgHist = Color(hex: 0x111B15)
-    static let rule = Color(hex: 0x333333)
-    static let ruleStrong = Color(hex: 0x444444)
-    static let inkPrimary = Color.white
-    static let inkSecondary = Color(hex: 0x888888)
-    static let inkRow = Color(hex: 0xBBBBBB)
-    static let accentGreen = Color(hex: 0x28CD4F)
+    private static var isLight: Bool { ThemeManager.shared.isLight }
+
+    static var bgPage: Color { isLight ? Color(hex: 0xECEEF2) : Color(hex: 0x000000) }
+    static var bgScreen: Color { isLight ? Color(hex: 0xF4F5F7) : Color(hex: 0x101010) }
+    static var bgCard: Color { isLight ? Color(hex: 0xFFFFFF) : Color(hex: 0x151515) }
+    static var bgChip: Color { isLight ? Color(hex: 0xEFEFF4) : Color(hex: 0x1E1E1E) }
+    static var bgSurface: Color { isLight ? Color(hex: 0xE5E7EB) : Color(hex: 0x222222) }
+    static var bgRow: Color { isLight ? Color(hex: 0xF3F4F6) : Color(hex: 0x2A2A2A) }
+    static var bgForest: Color {
+        isLight ? accentGreen.opacity(0.16) : accentGreen.opacity(0.20)
+    }
+    static var bgProg: Color {
+        isLight ? accentGreen.opacity(0.12) : Color(hex: 0x26342D)
+    }
+    static var bgHist: Color {
+        isLight ? accentGreen.opacity(0.10) : Color(hex: 0x111B15)
+    }
+    static var rule: Color { isLight ? Color(hex: 0xDDE1E7) : Color(hex: 0x333333) }
+    static var ruleStrong: Color { isLight ? Color(hex: 0xC5CBD3) : Color(hex: 0x444444) }
+    static var inkPrimary: Color { isLight ? Color(hex: 0x111315) : Color.white }
+    static var inkSecondary: Color { isLight ? Color(hex: 0x5C636E) : Color(hex: 0x888888) }
+    static var inkRow: Color { isLight ? Color(hex: 0x2B3038) : Color(hex: 0xBBBBBB) }
+    static var inkOnAccent: Color {
+        ThemeManager.shared.accentPreset.prefersDarkTextOnAccent ? Color.black : Color.white
+    }
+
+    static var accentGreen: Color { ThemeManager.shared.accentPreset.color }
     static let accentViolet = Color(hex: 0x7160D1)
     static let accentVioletLight = Color(hex: 0x8272D8)
     static let accentAmber = Color(hex: 0xF59E0B)

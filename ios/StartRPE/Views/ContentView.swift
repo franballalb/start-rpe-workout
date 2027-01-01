@@ -41,7 +41,7 @@ struct ContentView: View {
             if let toast = store.toastMessage {
                 Text(toast)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.black)
+                    .foregroundStyle(AppTheme.inkOnAccent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(AppTheme.accentGreen)

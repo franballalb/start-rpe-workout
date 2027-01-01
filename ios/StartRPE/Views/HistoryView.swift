@@ -7,6 +7,8 @@ struct HistoryView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
+                    WeeklyVolumeCard(store: store)
+
                     if store.profileSessions.isEmpty && store.profileCardioSessions.isEmpty {
                         VStack(spacing: 6) {
                             Text("Sin sesiones guardadas")

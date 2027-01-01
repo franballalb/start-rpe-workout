@@ -31,7 +31,6 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         UILaunchScreen:
           UIColorName: LaunchBackground
-        UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         NSHealthShareUsageDescription: "START RPE lee tus entrenamientos del Apple Watch, sueño, HRV, frecuencia cardiaca en reposo y pasos para vincular tus sesiones y calcular tu Recuperación, Sueño, Esfuerzo y recomendaciones."

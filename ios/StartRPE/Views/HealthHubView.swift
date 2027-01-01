@@ -647,37 +647,82 @@ struct HealthHubView: View {
                 }
                 .darkCard()
 
-                // Supplements
+                // Supplements (Vitamina D: recordatorio solo los domingos)
                 if !plan.supplements.isEmpty {
+                    let dueSupps = DietPDFParser.dueSupplements(for: plan)
+                    let sundaySupps = DietPDFParser.sundayOnlySupplements(for: plan)
+                    let isSundayToday = DietPDFParser.isSunday()
+
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Suplementos del día")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(AppTheme.inkPrimary)
+                        HStack {
+                            Text("Suplementos del día")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(AppTheme.inkPrimary)
+                            Spacer()
+                            if isSundayToday && !sundaySupps.isEmpty {
+                                Text("☀️ Domingo · Vit. D")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(AppTheme.accentAmber)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(AppTheme.accentAmber.opacity(0.16))
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        if isSundayToday && !sundaySupps.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "sun.max.fill")
+                                    .foregroundStyle(AppTheme.accentAmber)
+                                Text("Hoy es domingo: toca tu toma semanal de \(sundaySupps.joined(separator: ", ")) (1×/semana).")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(AppTheme.inkPrimary)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(AppTheme.accentAmber.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.accentAmber.opacity(0.45), lineWidth: 1))
+                        }
+
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 6)], spacing: 6) {
-                            ForEach(plan.supplements, id: \.self) { supp in
+                            ForEach(dueSupps, id: \.self) { supp in
                                 let taken = store.todayHealthRecord?.completedSupplements.contains(supp) ?? false
+                                let isVitD = DietPDFParser.isSundayOnlySupplement(supp)
                                 Button {
                                     store.toggleSupplement(supp)
                                 } label: {
                                     HStack(spacing: 6) {
-                                        Image(systemName: taken ? "checkmark.circle.fill" : "circle")
+                                        Image(systemName: taken ? "checkmark.circle.fill" : (isVitD ? "sun.max.circle" : "circle"))
                                             .font(.caption)
                                         Text(supp)
-                                            .font(.caption2.weight(taken ? .bold : .regular))
+                                            .font(.caption2.weight(taken || isVitD ? .bold : .regular))
                                             .lineLimit(1)
                                     }
-                                    .foregroundStyle(taken ? AppTheme.accentGreen : AppTheme.inkRow)
+                                    .foregroundStyle(taken ? AppTheme.accentGreen : (isVitD ? AppTheme.accentAmber : AppTheme.inkRow))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 8)
-                                    .background(taken ? AppTheme.bgHist : AppTheme.bgChip)
+                                    .background(taken ? AppTheme.bgHist : (isVitD ? AppTheme.accentAmber.opacity(0.12) : AppTheme.bgChip))
                                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 12)
-                                            .stroke(taken ? AppTheme.accentGreen : AppTheme.rule, lineWidth: 1)
+                                            .stroke(taken ? AppTheme.accentGreen : (isVitD ? AppTheme.accentAmber.opacity(0.5) : AppTheme.rule), lineWidth: 1)
                                     )
                                 }
                             }
+                        }
+
+                        if !isSundayToday && !sundaySupps.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: "calendar.badge.clock")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.inkSecondary)
+                                Text("\(sundaySupps.joined(separator: ", ")) · Toma semanal (recordatorio solo los domingos).")
+                                    .font(.caption2)
+                                    .foregroundStyle(AppTheme.inkSecondary)
+                            }
+                            .padding(.top, 2)
                         }
                     }
                     .darkCard()

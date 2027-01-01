@@ -56,6 +56,7 @@ import {
   type MuscleFocusOption,
   type RoutineDurationOption,
 } from './engine/routineGenerator.ts';
+import { evaluateWeeklyMuscleVolume } from './engine/weeklyVolume.ts';
 import {
   isIosSafari,
   isRunningStandalone,
@@ -70,6 +71,152 @@ import {
 } from './storage/index.ts';
 
 type TabId = 'entrenar' | 'rutinas' | 'health' | 'prs' | 'historial';
+
+type SuggestionCategory = 'bug' | 'mejora' | 'rutina';
+
+interface AppSuggestion {
+  id: string;
+  profileId: string;
+  text: string;
+  category: SuggestionCategory;
+  createdAt: string;
+  resolved: boolean;
+}
+
+type UiThemeMode = 'dark' | 'light';
+type UiAccentId = 'green' | 'violet' | 'blue' | 'coral' | 'rose' | 'gold';
+
+interface UiAccentPreset {
+  id: UiAccentId;
+  name: string;
+  hex: string;
+  wash: string;
+  onAccent: string;
+  forestDark: string;
+  forestLight: string;
+}
+
+interface UiThemeConfig {
+  mode: UiThemeMode;
+  accentId: UiAccentId;
+}
+
+const UI_ACCENT_PRESETS: readonly UiAccentPreset[] = [
+  {
+    id: 'green',
+    name: 'Verde',
+    hex: '#28cd4f',
+    wash: '#238939',
+    onAccent: '#000000',
+    forestDark: '#253129',
+    forestLight: '#e4f6ea',
+  },
+  {
+    id: 'violet',
+    name: 'Violeta',
+    hex: '#7c6cf0',
+    wash: '#6050d0',
+    onAccent: '#ffffff',
+    forestDark: '#262338',
+    forestLight: '#eeebfe',
+  },
+  {
+    id: 'blue',
+    name: 'Azul',
+    hex: '#3b82f6',
+    wash: '#2563eb',
+    onAccent: '#ffffff',
+    forestDark: '#1d293b',
+    forestLight: '#e6f0fe',
+  },
+  {
+    id: 'coral',
+    name: 'Coral',
+    hex: '#f97316',
+    wash: '#ea580c',
+    onAccent: '#ffffff',
+    forestDark: '#36241a',
+    forestLight: '#fef0e6',
+  },
+  {
+    id: 'rose',
+    name: 'Rosa',
+    hex: '#ec4899',
+    wash: '#db2777',
+    onAccent: '#ffffff',
+    forestDark: '#351d2b',
+    forestLight: '#fde8f3',
+  },
+  {
+    id: 'gold',
+    name: 'Dorado',
+    hex: '#eab308',
+    wash: '#ca8a04',
+    onAccent: '#000000',
+    forestDark: '#332d18',
+    forestLight: '#fef8e1',
+  },
+];
+
+const SUGGESTIONS_STORAGE_KEY = 'start-rpe-suggestions-v1';
+const UI_THEME_STORAGE_KEY = 'start-rpe-ui-theme-v1';
+
+function loadSuggestions(): AppSuggestion[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(SUGGESTIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AppSuggestion[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSuggestions(items: AppSuggestion[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SUGGESTIONS_STORAGE_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadUiTheme(): UiThemeConfig {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return { mode: 'dark', accentId: 'green' };
+    }
+    const raw = window.localStorage.getItem(UI_THEME_STORAGE_KEY);
+    if (!raw) return { mode: 'dark', accentId: 'green' };
+    const parsed = JSON.parse(raw) as Partial<UiThemeConfig>;
+    const mode: UiThemeMode = parsed.mode === 'light' ? 'light' : 'dark';
+    const validAccent = UI_ACCENT_PRESETS.some((p) => p.id === parsed.accentId);
+    const accentId: UiAccentId = validAccent ? (parsed.accentId as UiAccentId) : 'green';
+    return { mode, accentId };
+  } catch {
+    return { mode: 'dark', accentId: 'green' };
+  }
+}
+
+function saveUiTheme(theme: UiThemeConfig): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(UI_THEME_STORAGE_KEY, JSON.stringify(theme));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function computeWarmupWeight(workingWeight: number, unit: WeightUnit, warmupNumber: number): number {
+  if (!Number.isFinite(workingWeight) || workingWeight <= 0) return 0;
+  const pct = warmupNumber <= 1 ? 0.5 : warmupNumber === 2 ? 0.75 : 0.85;
+  const step = unit === 'lb' ? 5 : 2.5;
+  const raw = workingWeight * pct;
+  return Math.max(0, Math.round(raw / step) * step);
+}
 
 interface DraftSet {
   id: string;
@@ -304,7 +451,27 @@ export function App() {
     | 'generate'
     | 'health-import'
     | 'diet-upload'
+    | 'suggestions'
+    | 'theme'
+    | 'swap-exercise'
+    | 'add-exercise'
   >('none');
+
+  // UI Personalization (Dark/Light + Accent Color)
+  const [uiTheme, setUiTheme] = useState<UiThemeConfig>(() => loadUiTheme());
+
+  // Suggestions Box (bugs / tweaks for weekly renewal)
+  const [suggestions, setSuggestions] = useState<AppSuggestion[]>(() => loadSuggestions());
+  const [sugText, setSugText] = useState('');
+  const [sugCategory, setSugCategory] = useState<SuggestionCategory>('mejora');
+
+  // Swap / Add Exercise picker state
+  const [swapTargetRe, setSwapTargetRe] = useState<RoutineExercise | null>(null);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerMuscle, setPickerMuscle] = useState<string>('all');
+  const [customExName, setCustomExName] = useState('');
+  const [customExMuscle, setCustomExMuscle] = useState<MuscleGroup>('chest');
+
   const [backupScope, setBackupScope] = useState<'all' | 'profile'>('all');
   const [backupText, setBackupText] = useState('');
   const [editProfileName, setEditProfileName] = useState('');
@@ -552,8 +719,53 @@ export function App() {
     return `start-rpe-draft:${activeProfile.id}:${activeRoutine.id}:${activeDay.id}:${sessionDeload ? 'deload' : 'normal'}`;
   }, [activeProfile?.id, activeRoutine?.id, activeDay?.id, sessionDeload]);
 
+  useEffect(() => {
+    saveUiTheme(uiTheme);
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.dataset.theme = uiTheme.mode;
+    const preset =
+      UI_ACCENT_PRESETS.find((p) => p.id === uiTheme.accentId) ?? UI_ACCENT_PRESETS[0]!;
+    root.style.setProperty('--accent-green', preset.hex);
+    root.style.setProperty('--accent-green-wash', preset.wash);
+    root.style.setProperty('--on-accent', preset.onAccent);
+    const forest = uiTheme.mode === 'light' ? preset.forestLight : preset.forestDark;
+    root.style.setProperty('--bg-forest', forest);
+    root.style.setProperty('--bg-prog', forest);
+  }, [uiTheme]);
+
+  const weeklyVolume = useMemo(
+    () => evaluateWeeklyMuscleVolume(sessions, exercises),
+    [sessions, exercises],
+  );
+
+  const profileSuggestions = useMemo(
+    () =>
+      suggestions
+        .filter((s) => !activeProfile || s.profileId === activeProfile.id)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    [suggestions, activeProfile],
+  );
+
+  const pendingSuggestionsCount = useMemo(
+    () => profileSuggestions.filter((s) => !s.resolved).length,
+    [profileSuggestions],
+  );
+
+  const pickerFilteredExercises = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return exercises.filter((ex) => {
+      if (pickerMuscle !== 'all' && ex.muscleGroup !== pickerMuscle) return false;
+      if (q && !ex.name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [exercises, pickerSearch, pickerMuscle]);
+
   const activeDayExerciseSig = useMemo(
-    () => (activeDay ? activeDay.exercises.map((e) => e.id).join(',') : ''),
+    () =>
+      activeDay
+        ? activeDay.exercises.map((e) => `${e.id}:${e.exerciseId}`).join(',')
+        : '',
     [activeDay],
   );
 
@@ -570,10 +782,14 @@ export function App() {
     [draftStorageKey],
   );
 
-  // Recalcula recomendaciones y borrador inicial al cambiar perfil, rutina, día o Modo Descarga
+  const prevDraftKeyRef = useRef<string>('');
+
+  // Recalcula recomendaciones y borrador inicial preservando 100% el progreso de otros ejercicios al cambiar/reordenar/añadir
   useEffect(() => {
     if (!ready || !activeProfile || !activeRoutine || !activeDay) return;
     let cancelled = false;
+    const isSameDayContext = prevDraftKeyRef.current === draftStorageKey;
+    prevDraftKeyRef.current = draftStorageKey;
 
     void (async () => {
       const nextRecs: Record<string, ProgressionRecommendation> = {};
@@ -693,40 +909,49 @@ export function App() {
         }
       }
 
-      // Restaurar borrador en progreso desde localStorage si existe para este día
       const savedDraft = draftStorageKey ? loadSavedDraft(draftStorageKey) : null;
-      const mergedDrafts: Record<string, DraftSet[]> = {};
-      for (const re of activeDay.exercises) {
-        const savedRows = savedDraft?.[re.id];
-        if (Array.isArray(savedRows) && savedRows.length > 0) {
-          mergedDrafts[re.id] = savedRows.map((row, idx) => ({
-            ...row,
-            weight: Number.isFinite(row.weight) ? row.weight : 0,
-            weightText:
-              typeof row.weightText === 'string'
-                ? row.weightText
-                : formatNumInput(Number.isFinite(row.weight) ? row.weight : 0),
-            reps: Number.isFinite(row.reps) ? row.reps : 0,
-            repsText:
-              typeof row.repsText === 'string'
-                ? row.repsText
-                : formatNumInput(Number.isFinite(row.reps) ? row.reps : 0),
-            durationText:
-              row.durationSeconds !== undefined
-                ? typeof row.durationText === 'string'
-                  ? row.durationText
-                  : formatNumInput(row.durationSeconds)
-                : row.durationText,
-            label: row.label || `S${idx + 1}`,
-          }));
-        } else {
-          mergedDrafts[re.id] = defaultDrafts[re.id] ?? [];
-        }
-      }
+      const normalizeRows = (rows: DraftSet[]): DraftSet[] =>
+        rows.map((row, idx) => ({
+          ...row,
+          weight: Number.isFinite(row.weight) ? row.weight : 0,
+          weightText:
+            typeof row.weightText === 'string'
+              ? row.weightText
+              : formatNumInput(Number.isFinite(row.weight) ? row.weight : 0),
+          reps: Number.isFinite(row.reps) ? row.reps : 0,
+          repsText:
+            typeof row.repsText === 'string'
+              ? row.repsText
+              : formatNumInput(Number.isFinite(row.reps) ? row.reps : 0),
+          durationText:
+            row.durationSeconds !== undefined
+              ? typeof row.durationText === 'string'
+                ? row.durationText
+                : formatNumInput(row.durationSeconds)
+              : row.durationText,
+          label: row.label || `S${idx + 1}`,
+        }));
 
       if (!cancelled) {
         setRecommendations(nextRecs);
-        setDrafts(mergedDrafts);
+        setDrafts((prev) => {
+          const mergedDrafts: Record<string, DraftSet[]> = {};
+          for (const re of activeDay.exercises) {
+            const inMemoryRows = isSameDayContext ? prev[re.id] : undefined;
+            const savedRows = savedDraft?.[re.id];
+            if (Array.isArray(inMemoryRows) && inMemoryRows.length > 0) {
+              mergedDrafts[re.id] = normalizeRows(inMemoryRows);
+            } else if (Array.isArray(savedRows) && savedRows.length > 0) {
+              mergedDrafts[re.id] = normalizeRows(savedRows);
+            } else {
+              mergedDrafts[re.id] = defaultDrafts[re.id] ?? [];
+            }
+          }
+          if (draftStorageKey) {
+            saveDraftToStorage(draftStorageKey, mergedDrafts);
+          }
+          return mergedDrafts;
+        });
       }
     })();
 
@@ -746,6 +971,206 @@ export function App() {
     draftStorageKey,
     repo,
   ]);
+
+  const handleMoveExercise = async (routineExerciseId: string, direction: -1 | 1) => {
+    if (!activeRoutine || !activeDay) return;
+    await repo.moveRoutineExercise(activeRoutine.id, activeDay.id, routineExerciseId, direction);
+    await refreshData();
+    notify(direction < 0 ? 'Ejercicio movido arriba.' : 'Ejercicio movido abajo.');
+  };
+
+  const handleRemoveExerciseFromDay = async (routineExerciseId: string, label: string) => {
+    if (!activeRoutine || !activeDay) return;
+    if (activeDay.exercises.length <= 1) {
+      notify('El día debe conservar al menos 1 ejercicio.');
+      return;
+    }
+    updateDrafts((prev) => {
+      const next = { ...prev };
+      delete next[routineExerciseId];
+      return next;
+    });
+    await repo.deleteRoutineExercise(activeRoutine.id, activeDay.id, routineExerciseId);
+    await refreshData();
+    notify(`"${label}" quitado de este día.`);
+  };
+
+  const openSwapExerciseModal = (re: RoutineExercise) => {
+    setSwapTargetRe(re);
+    setPickerSearch('');
+    setPickerMuscle('all');
+    setCustomExName('');
+    const currentEx = exerciseById.get(re.exerciseId);
+    setCustomExMuscle(currentEx?.muscleGroup ?? 'chest');
+    setModalMode('swap-exercise');
+  };
+
+  const openAddExerciseModal = () => {
+    setSwapTargetRe(null);
+    setPickerSearch('');
+    setPickerMuscle('all');
+    setCustomExName('');
+    setCustomExMuscle('chest');
+    setModalMode('add-exercise');
+  };
+
+  const handleConfirmSwapExercise = async (newExercise: Exercise) => {
+    if (!activeRoutine || !activeDay || !swapTargetRe) return;
+    const targetId = swapTargetRe.id;
+    // Borra ÚNICAMENTE el borrador del ejercicio sustituido; conserva intactos todos los demás ejercicios
+    updateDrafts((prev) => {
+      const next = { ...prev };
+      delete next[targetId];
+      return next;
+    });
+    await repo.swapRoutineExercise(
+      activeRoutine.id,
+      activeDay.id,
+      targetId,
+      newExercise.id,
+      newExercise.name,
+    );
+    setSwapTargetRe(null);
+    setModalMode('none');
+    await refreshData();
+    notify(`Cambiado a "${newExercise.name}" sin borrar tu progreso.`);
+  };
+
+  const handleConfirmAddExerciseToDay = async (newExercise: Exercise) => {
+    if (!activeRoutine || !activeDay) return;
+    await repo.upsertRoutineExercise(activeRoutine.id, activeDay.id, {
+      exerciseId: newExercise.id,
+      customLabel: newExercise.name,
+      progression: {
+        type: 'triple_progression',
+        minSets: 3,
+        maxSets: 4,
+        minReps: 8,
+        maxReps: 12,
+        targetRpe: 8.5,
+      },
+      restSeconds: 120,
+      order: activeDay.exercises.length + 1,
+    });
+    setModalMode('none');
+    await refreshData();
+    notify(`"${newExercise.name}" añadido a ${activeDay.name}.`);
+  };
+
+  const handleCreateAndPickCustomExercise = async () => {
+    const trimmed = customExName.trim();
+    if (!trimmed) {
+      notify('Escribe el nombre del ejercicio nuevo.');
+      return;
+    }
+    const created = await repo.createCustomExercise({
+      name: trimmed,
+      muscleGroup: customExMuscle,
+      equipment: 'machine',
+      defaultIncrementKg: 2.5,
+      defaultIncrementLb: 5,
+    });
+    setCustomExName('');
+    if (modalMode === 'swap-exercise') {
+      await handleConfirmSwapExercise(created);
+    } else {
+      await handleConfirmAddExerciseToDay(created);
+    }
+  };
+
+  const handleAddWarmupSet = (
+    re: RoutineExercise,
+    rows: DraftSet[],
+    rec?: ProgressionRecommendation,
+  ) => {
+    if (!activeProfile) return;
+    const warmups = rows.filter((r) => r.type === 'warmup');
+    const firstWorking = rows.find((r) => r.type !== 'warmup');
+    const refWeight =
+      firstWorking?.weight ??
+      rec?.suggestedWeight ??
+      (activeProfile.weightUnit === 'lb' ? 45 : 20);
+    const warmupNum = warmups.length + 1;
+    const wWeight = computeWarmupWeight(refWeight, activeProfile.weightUnit, warmupNum);
+    const wReps = warmupNum <= 1 ? 8 : warmupNum === 2 ? 5 : 3;
+
+    const newWarmup: DraftSet = {
+      id: `${re.id}-wu-${Date.now()}`,
+      type: 'warmup',
+      label: `A${warmupNum}`,
+      weight: wWeight,
+      weightText: formatNumInput(wWeight),
+      reps: wReps,
+      repsText: formatNumInput(wReps),
+      rpe: 6.0,
+      repQuality: 'clean',
+      done: false,
+    };
+
+    updateDrafts((prev) => {
+      const current = [...(prev[re.id] ?? [])];
+      let insertIdx = 0;
+      while (insertIdx < current.length && current[insertIdx]!.type === 'warmup') {
+        insertIdx++;
+      }
+      current.splice(insertIdx, 0, newWarmup);
+      return { ...prev, [re.id]: current };
+    });
+  };
+
+  const handleAddSuggestion = () => {
+    const trimmed = sugText.trim();
+    if (!trimmed || !activeProfile) return;
+    const item: AppSuggestion = {
+      id: `sug-${Date.now()}`,
+      profileId: activeProfile.id,
+      text: trimmed,
+      category: sugCategory,
+      createdAt: new Date().toISOString(),
+      resolved: false,
+    };
+    const next = [item, ...suggestions];
+    setSuggestions(next);
+    saveSuggestions(next);
+    setSugText('');
+    notify('Sugerencia guardada para la renovación.');
+  };
+
+  const handleToggleSuggestion = (id: string) => {
+    const next = suggestions.map((s) => (s.id === id ? { ...s, resolved: !s.resolved } : s));
+    setSuggestions(next);
+    saveSuggestions(next);
+  };
+
+  const handleDeleteSuggestion = (id: string) => {
+    const next = suggestions.filter((s) => s.id !== id);
+    setSuggestions(next);
+    saveSuggestions(next);
+  };
+
+  const handleCopySuggestionsForRenewal = async () => {
+    const pending = profileSuggestions.filter((s) => !s.resolved);
+    const list = pending.length > 0 ? pending : profileSuggestions;
+    if (list.length === 0) {
+      notify('No hay sugerencias anotadas todavía.');
+      return;
+    }
+    const header = `Sugerencias START RPE (${activeProfile?.name ?? 'Web'}) — ${new Date().toLocaleDateString('es-MX')}:`;
+    const body = list
+      .map((s, idx) => `${idx + 1}. [${s.category.toUpperCase()}] ${s.text}${s.resolved ? ' ✓' : ''}`)
+      .join('\n');
+    const full = `${header}\n${body}`;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(full);
+        notify('Lista copiada al portapapeles para la renovación.');
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    window.prompt('Copia tu lista para la renovación:', full);
+  };
 
   const handleQuickProfileSwitch = async () => {
     if (profiles.length < 2) return;
@@ -810,7 +1235,7 @@ export function App() {
             bodyweight: bw,
             addedWeight: addedW,
             reps: parsedReps,
-            rpe: Number.isFinite(r.rpe) ? r.rpe : 8.5,
+            rpe: r.type === 'warmup' ? undefined : Number.isFinite(r.rpe) ? r.rpe : 8.5,
             repQuality: r.repQuality,
             durationSeconds: parsedDur,
           });
@@ -1353,6 +1778,53 @@ export function App() {
           <button
             className="icon-btn"
             type="button"
+            aria-label="Caja de sugerencias"
+            title="Caja de sugerencias y bugs"
+            onClick={() => setModalMode('suggestions')}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M9 18h6" />
+              <path d="M10 22h4" />
+              <path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z" />
+            </svg>
+            {pendingSuggestionsCount > 0 && <span className="icon-btn-dot" />}
+          </button>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="Personalizar interfaz"
+            title="Modo oscuro/claro y colores"
+            onClick={() => setModalMode('theme')}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+              <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+              <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+              <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+              <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+            </svg>
+          </button>
+          <button
+            className="icon-btn"
+            type="button"
             aria-label="Auditoría y Guía"
             title="Auditoría 7 pts y Guía Beast Slayer"
             onClick={() => {
@@ -1726,15 +2198,16 @@ export function App() {
                   )}
                 </div>
 
-                {activeDay.exercises.map((re) => {
+                {activeDay.exercises.map((re, exIdx) => {
                   const rec = recommendations[re.id];
                   const rows = drafts[re.id] ?? [];
-                  const lastRow = rows[rows.length - 1];
+                  const workingRows = rows.filter((r) => r.type !== 'warmup');
+                  const lastWorkingRow = workingRows[workingRows.length - 1];
                   const brakeActive =
                     rec !== undefined &&
                     rec.suggestedTargetRpe < 10 &&
-                    lastRow !== undefined &&
-                    lastRow.rpe >= 10;
+                    lastWorkingRow !== undefined &&
+                    lastWorkingRow.rpe >= 10;
 
                   const exInfo = exerciseById.get(re.exerciseId);
                   const exName = re.customLabel ?? exInfo?.name ?? re.exerciseId;
@@ -1798,6 +2271,44 @@ export function App() {
                           <span className="method-chip">{strategyBadge(re.progression.type)}</span>
                         </div>
 
+                        <div className="ex-action-bar">
+                          <button
+                            type="button"
+                            className="ex-action-btn"
+                            aria-label="Subir orden"
+                            title="Subir ejercicio"
+                            disabled={exIdx === 0}
+                            onClick={() => void handleMoveExercise(re.id, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="ex-action-btn"
+                            aria-label="Bajar orden"
+                            title="Bajar ejercicio"
+                            disabled={exIdx === activeDay.exercises.length - 1}
+                            onClick={() => void handleMoveExercise(re.id, 1)}
+                          >
+                            ↓
+                          </button>
+                          <button
+                            type="button"
+                            className="ex-action-btn accent"
+                            onClick={() => openSwapExerciseModal(re)}
+                          >
+                            ⇄ Cambiar
+                          </button>
+                          <button
+                            type="button"
+                            className="ex-action-btn danger"
+                            disabled={activeDay.exercises.length <= 1}
+                            onClick={() => void handleRemoveExerciseFromDay(re.id, exName)}
+                          >
+                            Quitar
+                          </button>
+                        </div>
+
                         {re.notes && <p className="rec-note">{re.notes}</p>}
                         {re.floaterRestriction && (
                           <p className="rec-note">{re.floaterRestriction}</p>
@@ -1847,232 +2358,274 @@ export function App() {
                         </div>
 
                         <div className="set-list">
-                          {rows.map((row, idx) => (
-                            <div key={row.id}>
-                              <div
-                                className={`set-row ${row.done ? 'completed' : ''} ${
-                                  row.rpe >= 10 && (rec?.suggestedTargetRpe ?? 8) < 10
-                                    ? 'rpe-max'
-                                    : ''
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  className="check-btn"
-                                  aria-label="Completar serie"
-                                  onClick={() => {
-                                    const nextDone = !row.done;
-                                    updateDrafts((prev) => ({
-                                      ...prev,
-                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
-                                        i === idx ? { ...item, done: nextDone } : item,
-                                      ),
-                                    }));
-                                    if (nextDone && re.restSeconds > 0 && timerMode === 'rest') {
-                                      setTimerDefault(re.restSeconds);
-                                      setTimerSec(re.restSeconds);
-                                      setTimerRunning(true);
+                          {rows.map((row, idx) => {
+                            const isWarmup = row.type === 'warmup';
+                            const canDeleteRow = isWarmup || workingRows.length > 1;
+                            const warmupIdx = isWarmup
+                              ? rows.slice(0, idx + 1).filter((r) => r.type === 'warmup').length
+                              : 0;
+                            return (
+                              <div key={row.id}>
+                                <div
+                                  className={`set-row ${isWarmup ? 'warmup' : ''} ${
+                                    row.done ? 'completed' : ''
+                                  } ${
+                                    !isWarmup &&
+                                    row.rpe >= 10 &&
+                                    (rec?.suggestedTargetRpe ?? 8) < 10
+                                      ? 'rpe-max'
+                                      : ''
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    className="check-btn"
+                                    aria-label={
+                                      isWarmup
+                                        ? `Completar aproximación ${warmupIdx}`
+                                        : 'Completar serie'
                                     }
-                                  }}
-                                >
-                                  ✓
-                                </button>
-                                <input
-                                  className="set-input"
-                                  type="text"
-                                  inputMode="decimal"
-                                  autoComplete="off"
-                                  aria-label={`Peso serie ${idx + 1}`}
-                                  placeholder="0"
-                                  value={row.weightText}
-                                  onFocus={(e) => e.currentTarget.select()}
-                                  onChange={(e) => {
-                                    const raw = e.target.value.replace(/[^0-9.,]/g, '');
-                                    const parsed = parseDecimalInput(raw);
-                                    updateDrafts((prev) => {
-                                      const list = [...(prev[re.id] ?? [])];
-                                      const current = list[idx]!;
-                                      const nextWeight = parsed !== null ? parsed : current.weight;
-                                      list[idx] = {
-                                        ...current,
-                                        weightText: raw,
-                                        weight: raw.trim() === '' ? 0 : nextWeight,
-                                      };
+                                    onClick={() => {
+                                      const nextDone = !row.done;
+                                      updateDrafts((prev) => ({
+                                        ...prev,
+                                        [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                          i === idx ? { ...item, done: nextDone } : item,
+                                        ),
+                                      }));
                                       if (
-                                        re.progression.type === 'top_set_backoff' &&
-                                        idx === 0 &&
-                                        parsed !== null
+                                        nextDone &&
+                                        !isWarmup &&
+                                        re.restSeconds > 0 &&
+                                        timerMode === 'rest'
                                       ) {
-                                        const bo = calculateBackoffWeight(
-                                          parsed,
-                                          activeProfile.weightUnit,
-                                          re.progression.backoffPercent,
-                                        );
-                                        for (let j = 1; j < list.length; j++) {
-                                          list[j] = {
-                                            ...list[j]!,
-                                            weight: bo,
-                                            weightText: formatNumInput(bo),
-                                          };
-                                        }
+                                        setTimerDefault(re.restSeconds);
+                                        setTimerSec(re.restSeconds);
+                                        setTimerRunning(true);
                                       }
-                                      return { ...prev, [re.id]: list };
-                                    });
-                                  }}
-                                  onBlur={() => {
-                                    updateDrafts((prev) => {
-                                      const list = [...(prev[re.id] ?? [])];
-                                      const current = list[idx];
-                                      if (!current) return prev;
-                                      const parsed = parseDecimalInput(current.weightText);
-                                      const normalized = parsed !== null ? parsed : 0;
-                                      list[idx] = {
-                                        ...current,
-                                        weight: normalized,
-                                        weightText: formatNumInput(normalized),
-                                      };
-                                      return { ...prev, [re.id]: list };
-                                    });
-                                  }}
-                                />
-                                <input
-                                  className="set-input"
-                                  type="text"
-                                  inputMode="numeric"
-                                  autoComplete="off"
-                                  aria-label={`Reps serie ${idx + 1}`}
-                                  placeholder="0"
-                                  value={row.repsText}
-                                  onFocus={(e) => e.currentTarget.select()}
-                                  onChange={(e) => {
-                                    const raw = e.target.value.replace(/[^0-9]/g, '');
-                                    const parsed = parseIntegerInput(raw);
-                                    updateDrafts((prev) => ({
-                                      ...prev,
-                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
-                                        i === idx
-                                          ? {
-                                              ...item,
-                                              repsText: raw,
-                                              reps: parsed !== null ? parsed : 0,
-                                            }
-                                          : item,
-                                      ),
-                                    }));
-                                  }}
-                                  onBlur={() => {
-                                    updateDrafts((prev) => ({
-                                      ...prev,
-                                      [re.id]: (prev[re.id] ?? []).map((item, i) => {
-                                        if (i !== idx) return item;
-                                        const parsed = parseIntegerInput(item.repsText);
-                                        const normalized = parsed !== null ? parsed : 0;
-                                        return {
-                                          ...item,
-                                          reps: normalized,
-                                          repsText: formatNumInput(normalized),
+                                    }}
+                                  >
+                                    ✓
+                                  </button>
+                                  <input
+                                    className="set-input"
+                                    type="text"
+                                    inputMode="decimal"
+                                    autoComplete="off"
+                                    aria-label={`Peso serie ${idx + 1}`}
+                                    placeholder="0"
+                                    value={row.weightText}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                      const parsed = parseDecimalInput(raw);
+                                      updateDrafts((prev) => {
+                                        const list = [...(prev[re.id] ?? [])];
+                                        const current = list[idx]!;
+                                        const nextWeight = parsed !== null ? parsed : current.weight;
+                                        list[idx] = {
+                                          ...current,
+                                          weightText: raw,
+                                          weight: raw.trim() === '' ? 0 : nextWeight,
                                         };
-                                      }),
-                                    }));
-                                  }}
-                                />
-                                <select
-                                  className="rpe-select"
-                                  value={row.rpe.toFixed(1)}
-                                  onChange={(e) => {
-                                    const val = parseFloat(e.target.value) || 8;
-                                    updateDrafts((prev) => ({
-                                      ...prev,
-                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
-                                        i === idx ? { ...item, rpe: val } : item,
-                                      ),
-                                    }));
-                                  }}
-                                >
-                                  {RPE_OPTIONS.map((v) => (
-                                    <option key={v} value={v.toFixed(1)}>
-                                      {v.toFixed(1)}
-                                    </option>
-                                  ))}
-                                </select>
-                                <button
-                                  type="button"
-                                  className="del-btn"
-                                  aria-label="Eliminar serie"
-                                  disabled={rows.length <= 1}
-                                  onClick={() => {
-                                    if (rows.length <= 1) return;
-                                    updateDrafts((prev) => ({
-                                      ...prev,
-                                      [re.id]: (prev[re.id] ?? []).filter((_, i) => i !== idx),
-                                    }));
-                                  }}
-                                >
-                                  ×
-                                </button>
-                              </div>
-
-                              <div className="set-subrow">
-                                <button
-                                  type="button"
-                                  className={`quality-btn ${row.repQuality}`}
-                                  onClick={() => {
-                                    updateDrafts((prev) => ({
-                                      ...prev,
-                                      [re.id]: (prev[re.id] ?? []).map((item, i) =>
-                                        i === idx
-                                          ? {
-                                              ...item,
-                                              repQuality:
-                                                item.repQuality === 'clean' ? 'sloppy' : 'clean',
+                                        if (
+                                          re.progression.type === 'top_set_backoff' &&
+                                          current.type === 'top_set' &&
+                                          parsed !== null
+                                        ) {
+                                          const bo = calculateBackoffWeight(
+                                            parsed,
+                                            activeProfile.weightUnit,
+                                            re.progression.backoffPercent,
+                                          );
+                                          for (let j = 0; j < list.length; j++) {
+                                            if (list[j]!.type === 'backoff') {
+                                              list[j] = {
+                                                ...list[j]!,
+                                                weight: bo,
+                                                weightText: formatNumInput(bo),
+                                              };
                                             }
-                                          : item,
-                                      ),
-                                    }));
-                                  }}
-                                >
-                                  {row.repQuality === 'clean' ? 'Reps limpias' : 'Técnica sucia'}
-                                </button>
-
-                                {isTimedOrCluster && (
-                                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                                    <span>Tiempo (s)</span>
-                                    <input
-                                      className="inline-sec-input"
-                                      type="text"
-                                      inputMode="numeric"
-                                      value={row.durationText ?? formatNumInput(row.durationSeconds ?? 90)}
-                                      onFocus={(e) => e.currentTarget.select()}
+                                          }
+                                        }
+                                        return { ...prev, [re.id]: list };
+                                      });
+                                    }}
+                                    onBlur={() => {
+                                      updateDrafts((prev) => {
+                                        const list = [...(prev[re.id] ?? [])];
+                                        const current = list[idx];
+                                        if (!current) return prev;
+                                        const parsed = parseDecimalInput(current.weightText);
+                                        const normalized = parsed !== null ? parsed : 0;
+                                        list[idx] = {
+                                          ...current,
+                                          weight: normalized,
+                                          weightText: formatNumInput(normalized),
+                                        };
+                                        return { ...prev, [re.id]: list };
+                                      });
+                                    }}
+                                  />
+                                  <input
+                                    className="set-input"
+                                    type="text"
+                                    inputMode="numeric"
+                                    autoComplete="off"
+                                    aria-label={`Reps serie ${idx + 1}`}
+                                    placeholder="0"
+                                    value={row.repsText}
+                                    onFocus={(e) => e.currentTarget.select()}
+                                    onChange={(e) => {
+                                      const raw = e.target.value.replace(/[^0-9]/g, '');
+                                      const parsed = parseIntegerInput(raw);
+                                      updateDrafts((prev) => ({
+                                        ...prev,
+                                        [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                          i === idx
+                                            ? {
+                                                ...item,
+                                                repsText: raw,
+                                                reps: parsed !== null ? parsed : 0,
+                                              }
+                                            : item,
+                                        ),
+                                      }));
+                                    }}
+                                    onBlur={() => {
+                                      updateDrafts((prev) => ({
+                                        ...prev,
+                                        [re.id]: (prev[re.id] ?? []).map((item, i) => {
+                                          if (i !== idx) return item;
+                                          const parsed = parseIntegerInput(item.repsText);
+                                          const normalized = parsed !== null ? parsed : 0;
+                                          return {
+                                            ...item,
+                                            reps: normalized,
+                                            repsText: formatNumInput(normalized),
+                                          };
+                                        }),
+                                      }));
+                                    }}
+                                  />
+                                  {isWarmup ? (
+                                    <span className="warmup-pill" style={{ justifyContent: 'center' }}>
+                                      A{warmupIdx}
+                                    </span>
+                                  ) : (
+                                    <select
+                                      className="rpe-select"
+                                      value={row.rpe.toFixed(1)}
                                       onChange={(e) => {
-                                        const raw = e.target.value.replace(/[^0-9]/g, '');
-                                        const sec = parseIntegerInput(raw);
+                                        const val = parseFloat(e.target.value) || 8;
+                                        updateDrafts((prev) => ({
+                                          ...prev,
+                                          [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                            i === idx ? { ...item, rpe: val } : item,
+                                          ),
+                                        }));
+                                      }}
+                                    >
+                                      {RPE_OPTIONS.map((v) => (
+                                        <option key={v} value={v.toFixed(1)}>
+                                          {v.toFixed(1)}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="del-btn"
+                                    aria-label="Eliminar serie"
+                                    disabled={!canDeleteRow}
+                                    onClick={() => {
+                                      if (!canDeleteRow) return;
+                                      updateDrafts((prev) => ({
+                                        ...prev,
+                                        [re.id]: (prev[re.id] ?? []).filter((_, i) => i !== idx),
+                                      }));
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+
+                                <div className="set-subrow">
+                                  {isWarmup ? (
+                                    <span className="warmup-pill">
+                                      Set de Aproximación · no cuenta en volumen/RPE
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={`quality-btn ${row.repQuality}`}
+                                      onClick={() => {
                                         updateDrafts((prev) => ({
                                           ...prev,
                                           [re.id]: (prev[re.id] ?? []).map((item, i) =>
                                             i === idx
                                               ? {
                                                   ...item,
-                                                  durationText: raw,
-                                                  durationSeconds: sec !== null ? sec : 0,
+                                                  repQuality:
+                                                    item.repQuality === 'clean' ? 'sloppy' : 'clean',
                                                 }
                                               : item,
                                           ),
                                         }));
                                       }}
-                                    />
-                                  </label>
-                                )}
+                                    >
+                                      {row.repQuality === 'clean' ? 'Reps limpias' : 'Técnica sucia'}
+                                    </button>
+                                  )}
 
-                                {isCalisthenics && activeProfile.bodyweight && (
-                                  <span>
-                                    BW {activeProfile.bodyweight} +{' '}
-                                    {Math.max(0, Number((row.weight - activeProfile.bodyweight).toFixed(1)))}{' '}
-                                    lastre
-                                  </span>
-                                )}
+                                  {!isWarmup && isTimedOrCluster && (
+                                    <label
+                                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                                    >
+                                      <span>Tiempo (s)</span>
+                                      <input
+                                        className="inline-sec-input"
+                                        type="text"
+                                        inputMode="numeric"
+                                        value={
+                                          row.durationText ??
+                                          formatNumInput(row.durationSeconds ?? 90)
+                                        }
+                                        onFocus={(e) => e.currentTarget.select()}
+                                        onChange={(e) => {
+                                          const raw = e.target.value.replace(/[^0-9]/g, '');
+                                          const sec = parseIntegerInput(raw);
+                                          updateDrafts((prev) => ({
+                                            ...prev,
+                                            [re.id]: (prev[re.id] ?? []).map((item, i) =>
+                                              i === idx
+                                                ? {
+                                                    ...item,
+                                                    durationText: raw,
+                                                    durationSeconds: sec !== null ? sec : 0,
+                                                  }
+                                                : item,
+                                            ),
+                                          }));
+                                        }}
+                                      />
+                                    </label>
+                                  )}
+
+                                  {!isWarmup && isCalisthenics && activeProfile.bodyweight && (
+                                    <span>
+                                      BW {activeProfile.bodyweight} +{' '}
+                                      {Math.max(
+                                        0,
+                                        Number((row.weight - activeProfile.bodyweight).toFixed(1)),
+                                      )}{' '}
+                                      lastre
+                                    </span>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
 
                         <div className="set-footer">
@@ -2086,43 +2639,60 @@ export function App() {
                               </span>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            className="add-set-btn"
-                            onClick={() => {
-                              const last = rows[rows.length - 1];
-                              const nextW = last?.weight ?? 0;
-                              const nextR = last?.reps ?? 10;
-                              updateDrafts((prev) => ({
-                                ...prev,
-                                [re.id]: [
-                                  ...(prev[re.id] ?? []),
-                                  {
-                                    id: `${re.id}-extra-${Date.now()}`,
-                                    type:
-                                      re.progression.type === 'top_set_backoff'
-                                        ? 'backoff'
-                                        : 'working',
-                                    label: `S${rows.length + 1}`,
-                                    weight: nextW,
-                                    weightText: formatNumInput(nextW),
-                                    reps: nextR,
-                                    repsText: formatNumInput(nextR),
-                                    rpe: Math.min(8.5, last?.rpe ?? 8.5),
-                                    repQuality: 'clean',
-                                    done: false,
-                                  },
-                                ],
-                              }));
-                            }}
-                          >
-                            ＋ Serie
-                          </button>
+                          <div className="set-footer-actions">
+                            <button
+                              type="button"
+                              className="add-warmup-btn"
+                              onClick={() => handleAddWarmupSet(re, rows, rec)}
+                            >
+                              ＋ Aprox.
+                            </button>
+                            <button
+                              type="button"
+                              className="add-set-btn"
+                              onClick={() => {
+                                const last = workingRows[workingRows.length - 1] ?? rows[rows.length - 1];
+                                const nextW = last?.weight ?? 0;
+                                const nextR = last?.reps ?? 10;
+                                updateDrafts((prev) => ({
+                                  ...prev,
+                                  [re.id]: [
+                                    ...(prev[re.id] ?? []),
+                                    {
+                                      id: `${re.id}-extra-${Date.now()}`,
+                                      type:
+                                        re.progression.type === 'top_set_backoff'
+                                          ? 'backoff'
+                                          : 'working',
+                                      label: `S${workingRows.length + 1}`,
+                                      weight: nextW,
+                                      weightText: formatNumInput(nextW),
+                                      reps: nextR,
+                                      repsText: formatNumInput(nextR),
+                                      rpe: Math.min(8.5, last?.rpe ?? 8.5),
+                                      repQuality: 'clean',
+                                      done: false,
+                                    },
+                                  ],
+                                }));
+                              }}
+                            >
+                              ＋ Serie
+                            </button>
+                          </div>
                         </div>
                       </article>
                     </div>
                   );
                 })}
+
+                <button
+                  type="button"
+                  className="add-ex-day-btn"
+                  onClick={openAddExerciseModal}
+                >
+                  ＋ Añadir ejercicio a este día
+                </button>
 
                 {activeDay.cardioNote && (
                   <div className="rehydrate-banner" role="note">
@@ -3297,6 +3867,68 @@ export function App() {
                 </button>
               )}
             </div>
+
+            <div className="volume-card">
+              <div className="card-top-row">
+                <div>
+                  <h2 className="card-title-sm">Balance muscular semanal</h2>
+                  <p className="pr-meta">
+                    Últimos 7 días · {weeklyVolume.sessionCount} sesión(es) ·{' '}
+                    {weeklyVolume.totalWorkingSets} series efectivas
+                    {weeklyVolume.totalWarmupSets > 0
+                      ? ` · ${weeklyVolume.totalWarmupSets} aprox.`
+                      : ''}
+                  </p>
+                </div>
+              </div>
+
+              <div className="vol-prio-box">
+                <div className="pr-name" style={{ fontSize: 12 }}>
+                  Prioridad próxima semana
+                </div>
+                <p className="pr-meta" style={{ fontSize: 11, color: 'var(--ink-row)' }}>
+                  {weeklyVolume.summaryNote}
+                </p>
+                {weeklyVolume.nextWeekPriorities.length > 0 && (
+                  <div className="vol-prio-chips">
+                    {weeklyVolume.nextWeekPriorities.map((p) => (
+                      <span key={p.muscleGroup} className="vol-prio-chip">
+                        ↑ {MUSCLE_LABELS[p.muscleGroup]} ({p.workingSets}/{p.minTarget})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {weeklyVolume.muscleStats.map((stat) => {
+                  const pct = Math.min(
+                    100,
+                    Math.round((stat.workingSets / Math.max(1, stat.maxTarget)) * 100),
+                  );
+                  return (
+                    <div key={stat.muscleGroup} className="vol-row">
+                      <div className="vol-row-head">
+                        <span style={{ fontWeight: 600 }}>{MUSCLE_LABELS[stat.muscleGroup]}</span>
+                        <span className="pr-meta">
+                          <strong style={{ color: 'var(--ink-primary)' }}>
+                            {stat.workingSets}
+                          </strong>{' '}
+                          / {stat.minTarget}–{stat.maxTarget} sets
+                        </span>
+                      </div>
+                      <div className="vol-bar-track">
+                        <div
+                          className={`vol-bar-fill ${stat.status}`}
+                          style={{ width: `${Math.max(stat.workingSets > 0 ? 6 : 0, pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="list-card">
               {sessions.length === 0 ? (
                 <p className="pr-meta">Todavía no hay sesiones guardadas para este perfil.</p>
@@ -3405,7 +4037,15 @@ export function App() {
                             ? editingDietId
                               ? 'Editar metas de dieta'
                               : 'Subir Dieta en PDF'
-                            : 'Nueva rutina'}
+                            : modalMode === 'suggestions'
+                              ? 'Caja de sugerencias'
+                              : modalMode === 'theme'
+                                ? 'Personalizar interfaz'
+                                : modalMode === 'swap-exercise'
+                                  ? 'Cambiar ejercicio'
+                                  : modalMode === 'add-exercise'
+                                    ? 'Añadir ejercicio al día'
+                                    : 'Nueva rutina'}
               </h3>
               <button
                 type="button"
@@ -4450,6 +5090,267 @@ export function App() {
                     onClick={() => void handleCreateRoutine()}
                   >
                     Crear rutina
+                  </button>
+                </div>
+              </>
+            )}
+
+            {modalMode === 'suggestions' && (
+              <>
+                <p className="pr-meta">
+                  Anota bugs o cambios en el momento durante tu entreno y cópialos juntos el día de
+                  renovación.
+                </p>
+                <div className="sug-cat-row">
+                  {(
+                    [
+                      ['bug', 'Bug'],
+                      ['mejora', 'Mejora'],
+                      ['rutina', 'Rutina'],
+                    ] as const
+                  ).map(([cat, lbl]) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      className={`sug-cat-pill ${sugCategory === cat ? 'active' : ''}`}
+                      onClick={() => setSugCategory(cat)}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+                <div className="field-group">
+                  <textarea
+                    className="modal-textarea"
+                    style={{ height: 76, fontFamily: 'inherit', fontSize: 13 }}
+                    placeholder="Ej. El ejercicio de hombro debería permitir 4 series, o noté un error en..."
+                    value={sugText}
+                    onChange={(e) => setSugText(e.target.value)}
+                  />
+                </div>
+                <div className="modal-actions" style={{ justifyContent: 'space-between' }}>
+                  <button
+                    type="button"
+                    className="btn-chip"
+                    onClick={() => void handleCopySuggestionsForRenewal()}
+                  >
+                    Copiar para renovación
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary-green"
+                    disabled={!sugText.trim()}
+                    onClick={handleAddSuggestion}
+                  >
+                    ＋ Guardar nota
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {profileSuggestions.length === 0 ? (
+                    <p className="pr-meta">Aún no hay notas guardadas.</p>
+                  ) : (
+                    profileSuggestions.map((s) => (
+                      <div key={s.id} className={`sug-item ${s.resolved ? 'resolved' : ''}`}>
+                        <button
+                          type="button"
+                          className="check-btn"
+                          style={
+                            s.resolved
+                              ? {
+                                  background: 'var(--accent-green)',
+                                  borderColor: 'var(--accent-green)',
+                                  color: 'var(--on-accent, #000)',
+                                  flexShrink: 0,
+                                }
+                              : { flexShrink: 0 }
+                          }
+                          aria-label="Marcar revisada"
+                          onClick={() => handleToggleSuggestion(s.id)}
+                        >
+                          ✓
+                        </button>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="pr-name sug-text" style={{ fontSize: 12 }}>
+                            {s.text}
+                          </div>
+                          <div className="pr-meta" style={{ fontSize: 10 }}>
+                            {s.category.toUpperCase()} · {formatDate(s.createdAt)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="del-btn"
+                          aria-label="Eliminar nota"
+                          onClick={() => handleDeleteSuggestion(s.id)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+
+            {modalMode === 'theme' && (
+              <>
+                <div className="field-group">
+                  <label className="field-label">Apariencia</label>
+                  <div className="theme-mode-grid">
+                    <button
+                      type="button"
+                      className={`theme-mode-btn ${uiTheme.mode === 'dark' ? 'active' : ''}`}
+                      onClick={() => setUiTheme((prev) => ({ ...prev, mode: 'dark' }))}
+                    >
+                      <span>🌙</span>
+                      <span>Modo Oscuro</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`theme-mode-btn ${uiTheme.mode === 'light' ? 'active' : ''}`}
+                      onClick={() => setUiTheme((prev) => ({ ...prev, mode: 'light' }))}
+                    >
+                      <span>☀️</span>
+                      <span>Modo Claro</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field-group">
+                  <label className="field-label">Color principal</label>
+                  <div className="swatch-grid">
+                    {UI_ACCENT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`swatch-card ${uiTheme.accentId === preset.id ? 'active' : ''}`}
+                        onClick={() => setUiTheme((prev) => ({ ...prev, accentId: preset.id }))}
+                      >
+                        <span className="swatch-dot" style={{ background: preset.hex }} />
+                        <span>{preset.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="guide-block">
+                  <h4>Vista previa</h4>
+                  <p>
+                    Los colores y el modo se guardan automáticamente en este dispositivo sin tocar
+                    tus entrenamientos.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn-primary-green full"
+                    style={{ marginTop: 8 }}
+                    onClick={() => setModalMode('none')}
+                  >
+                    Listo
+                  </button>
+                </div>
+              </>
+            )}
+
+            {(modalMode === 'swap-exercise' || modalMode === 'add-exercise') && (
+              <>
+                {modalMode === 'swap-exercise' && swapTargetRe && (
+                  <p className="pr-meta">
+                    Sustituyendo{' '}
+                    <strong style={{ color: 'var(--ink-primary)' }}>
+                      {swapTargetRe.customLabel ??
+                        exerciseById.get(swapTargetRe.exerciseId)?.name ??
+                        swapTargetRe.exerciseId}
+                    </strong>
+                    . Tu progreso en los demás ejercicios se conserva intacto.
+                  </p>
+                )}
+
+                <div className="form-grid">
+                  <input
+                    className="field-input"
+                    placeholder="Buscar ejercicio..."
+                    value={pickerSearch}
+                    onChange={(e) => setPickerSearch(e.target.value)}
+                  />
+                  <select
+                    className="field-select"
+                    value={pickerMuscle}
+                    onChange={(e) => setPickerMuscle(e.target.value)}
+                  >
+                    <option value="all">Todos los músculos</option>
+                    {(Object.keys(MUSCLE_LABELS) as MuscleGroup[]).map((m) => (
+                      <option key={m} value={m}>
+                        {MUSCLE_LABELS[m]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="catalog-pick-list">
+                  {pickerFilteredExercises.slice(0, 60).map((ex) => (
+                    <button
+                      key={ex.id}
+                      type="button"
+                      className="catalog-pick-row"
+                      onClick={() => {
+                        if (modalMode === 'swap-exercise') {
+                          void handleConfirmSwapExercise(ex);
+                        } else {
+                          void handleConfirmAddExerciseToDay(ex);
+                        }
+                      }}
+                    >
+                      <div>
+                        <div className="pr-name" style={{ fontSize: 13 }}>
+                          {ex.name}
+                        </div>
+                        <div className="pr-meta" style={{ fontSize: 11 }}>
+                          {MUSCLE_LABELS[ex.muscleGroup]} · {ex.equipment}
+                        </div>
+                      </div>
+                      <span style={{ color: 'var(--accent-green)', fontWeight: 700, fontSize: 12 }}>
+                        {modalMode === 'swap-exercise' ? 'Elegir' : '＋ Añadir'}
+                      </span>
+                    </button>
+                  ))}
+                  {pickerFilteredExercises.length === 0 && (
+                    <p className="pr-meta">
+                      No encontramos ese ejercicio en el catálogo. Créalo abajo en un toque:
+                    </p>
+                  )}
+                </div>
+
+                <div className="guide-block">
+                  <h4>¿No está en el catálogo? Créalo aquí</h4>
+                  <div className="form-grid" style={{ marginTop: 6 }}>
+                    <input
+                      className="field-input"
+                      placeholder="Nombre del ejercicio"
+                      value={customExName}
+                      onChange={(e) => setCustomExName(e.target.value)}
+                    />
+                    <select
+                      className="field-select"
+                      value={customExMuscle}
+                      onChange={(e) => setCustomExMuscle(e.target.value as MuscleGroup)}
+                    >
+                      {(Object.keys(MUSCLE_LABELS) as MuscleGroup[]).map((m) => (
+                        <option key={m} value={m}>
+                          {MUSCLE_LABELS[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary-green full"
+                    style={{ marginTop: 8 }}
+                    onClick={() => void handleCreateAndPickCustomExercise()}
+                  >
+                    {modalMode === 'swap-exercise'
+                      ? 'Crear y cambiar ejercicio'
+                      : 'Crear y añadir al día'}
                   </button>
                 </div>
               </>

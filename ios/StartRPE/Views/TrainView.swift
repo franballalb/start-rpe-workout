@@ -7,6 +7,7 @@ struct DraftSetRow: Identifiable {
     var reps: Int
     var rpe: Double
     var quality: RepQuality
+    var isWarmup: Bool = false
     var done: Bool
 }
 
@@ -22,6 +23,9 @@ struct TrainView: View {
     @State private var restSeconds: Int = 90
     @State private var restRunning: Bool = false
     @State private var swappingExercise: RoutineExercise?
+    @State private var showAddExerciseSheet = false
+    @State private var showSuggestionsSheet = false
+    @State private var showThemeSheet = false
 
     enum TimerMode: String, CaseIterable, Identifiable {
         case stopwatch = "Sesión"
@@ -64,20 +68,40 @@ struct TrainView: View {
                     ProfileSwitcherMenu(store: store)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        store.selectedTab = .routines
-                    } label: {
-                        Text("Rutinas")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(AppTheme.accentGreen)
+                    HStack(spacing: 10) {
+                        Button {
+                            showSuggestionsSheet = true
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: "lightbulb.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(AppTheme.accentAmber)
+                                if store.pendingSuggestionsCount > 0 {
+                                    Circle()
+                                        .fill(AppTheme.accentRed)
+                                        .frame(width: 7, height: 7)
+                                        .offset(x: 3, y: -2)
+                                }
+                            }
+                        }
+                        .accessibilityLabel("Caja de sugerencias")
+
+                        Button {
+                            showThemeSheet = true
+                        } label: {
+                            Image(systemName: "paintbrush.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(AppTheme.accentGreen)
+                        }
+                        .accessibilityLabel("Personalizar interfaz")
                     }
                 }
             }
-            .onAppear { seedDraftsForActiveDay() }
-            .onChange(of: store.selectedDayId) { _, _ in seedDraftsForActiveDay() }
-            .onChange(of: store.activeProfile.id) { _, _ in seedDraftsForActiveDay() }
-            .onChange(of: store.sessionDeload) { _, _ in seedDraftsForActiveDay() }
-            .onChange(of: store.activeRoutine?.id) { _, _ in seedDraftsForActiveDay() }
+            .onAppear { seedDraftsForActiveDay(preserveExisting: true) }
+            .onChange(of: store.selectedDayId) { _, _ in seedDraftsForActiveDay(preserveExisting: false) }
+            .onChange(of: store.activeProfile.id) { _, _ in seedDraftsForActiveDay(preserveExisting: false) }
+            .onChange(of: store.sessionDeload) { _, _ in seedDraftsForActiveDay(preserveExisting: false) }
+            .onChange(of: store.activeRoutine?.id) { _, _ in seedDraftsForActiveDay(preserveExisting: false) }
             .onReceive(timer) { _ in
                 if stopwatchRunning {
                     stopwatchSeconds += 1
@@ -99,9 +123,30 @@ struct TrainView: View {
                         dayId: day.id,
                         routineExercise: targetRe
                     ) {
-                        seedDraftsForActiveDay()
+                        // Solo actualiza las series sugeridas del ejercicio cambiado sin borrar el progreso de los demás
+                        reseedSingleExercise(routineExerciseId: targetRe.id)
                     }
                 }
+            }
+            .sheet(isPresented: $showAddExerciseSheet) {
+                if let routine = store.activeRoutine, let day = store.activeDay {
+                    AddExerciseToDaySheet(
+                        store: store,
+                        routineId: routine.id,
+                        dayId: day.id
+                    ) { addedRe in
+                        reseedSingleExercise(routineExerciseId: addedRe.id)
+                    }
+                }
+            }
+            .sheet(isPresented: $showSuggestionsSheet) {
+                SuggestionsBoxSheet(
+                    store: store,
+                    contextLabel: store.activeDay?.name ?? "Entrenar"
+                )
+            }
+            .sheet(isPresented: $showThemeSheet) {
+                ThemeSettingsSheet()
             }
         }
     }
@@ -203,7 +248,24 @@ struct TrainView: View {
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.bgForest, lineWidth: 1))
                 }
 
-                exerciseCard(re)
+                exerciseCard(re, routine: routine, day: day, index: idx, totalCount: exercises.count)
+            }
+
+            // 5b. Add exercise to active day
+            Button {
+                showAddExerciseSheet = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus.circle.fill")
+                    Text("Añadir ejercicio a este día")
+                }
+                .font(.caption.weight(.bold))
+                .foregroundStyle(AppTheme.accentGreen)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(AppTheme.bgHist)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.bgForest, lineWidth: 1))
             }
 
             // 6. Save Session CTA
@@ -220,13 +282,13 @@ struct TrainView: View {
                          : "Finalizar y guardar sesión")
                 }
                 .font(.subheadline.weight(.bold))
-                .foregroundStyle(.black)
+                .foregroundStyle(AppTheme.inkOnAccent)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
                 .background(AppTheme.accentGreen)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-            .padding(.top, 6)
+            .padding(.top, 4)
         } else {
             VStack(spacing: 8) {
                 Text("Sin rutina activa")
@@ -419,7 +481,7 @@ struct TrainView: View {
                     } label: {
                         Image(systemName: (timerMode == .stopwatch ? stopwatchRunning : restRunning) ? "pause.fill" : "play.fill")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.black)
+                            .foregroundStyle(AppTheme.inkOnAccent)
                             .frame(width: 34, height: 34)
                             .background(AppTheme.accentGreen)
                             .clipShape(Circle())
@@ -449,12 +511,19 @@ struct TrainView: View {
 
     // MARK: - Juice Exercise Card
 
-    private func exerciseCard(_ re: RoutineExercise) -> some View {
+    private func exerciseCard(
+        _ re: RoutineExercise,
+        routine: Routine,
+        day: RoutineDay,
+        index: Int,
+        totalCount: Int
+    ) -> some View {
         let exObj = store.exercise(byId: re.exerciseId)
         let exName = re.customLabel ?? exObj?.name ?? re.exerciseId
         let rec = store.recommendation(for: re)
         let rows = drafts[re.id] ?? []
         let unitLabel = store.activeProfile.weightUnit.label.uppercased()
+        let workingCount = rows.filter { !$0.isWarmup }.count
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
@@ -490,20 +559,16 @@ struct TrainView: View {
                 }
                 Spacer(minLength: 4)
 
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if let urlStr = re.videoUrl, let url = URL(string: urlStr) {
                         Link(destination: url) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "play.rectangle.fill")
-                                Text("Video")
-                            }
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(AppTheme.accentVioletLight)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(AppTheme.bgChip)
-                            .clipShape(Capsule())
-                            .overlay(Capsule().stroke(AppTheme.rule, lineWidth: 1))
+                            Image(systemName: "play.rectangle.fill")
+                                .font(.caption)
+                                .foregroundStyle(AppTheme.accentVioletLight)
+                                .frame(width: 28, height: 28)
+                                .background(AppTheme.bgChip)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(AppTheme.rule, lineWidth: 1))
                         }
                     }
 
@@ -521,6 +586,56 @@ struct TrainView: View {
                         .background(AppTheme.bgChip)
                         .clipShape(Capsule())
                         .overlay(Capsule().stroke(AppTheme.rule, lineWidth: 1))
+                    }
+
+                    Menu {
+                        if index > 0 {
+                            Button {
+                                store.moveRoutineExercise(
+                                    routineId: routine.id,
+                                    dayId: day.id,
+                                    routineExerciseId: re.id,
+                                    direction: -1
+                                )
+                            } label: {
+                                Label("Subir orden", systemImage: "arrow.up")
+                            }
+                        }
+                        if index < totalCount - 1 {
+                            Button {
+                                store.moveRoutineExercise(
+                                    routineId: routine.id,
+                                    dayId: day.id,
+                                    routineExerciseId: re.id,
+                                    direction: 1
+                                )
+                            } label: {
+                                Label("Bajar orden", systemImage: "arrow.down")
+                            }
+                        }
+                        Button {
+                            swappingExercise = re
+                        } label: {
+                            Label("Cambiar ejercicio", systemImage: "arrow.left.arrow.right")
+                        }
+                        if totalCount > 1 {
+                            Divider()
+                            Button(role: .destructive) {
+                                store.removeRoutineExercise(
+                                    routineId: routine.id,
+                                    dayId: day.id,
+                                    routineExerciseId: re.id
+                                )
+                                drafts.removeValue(forKey: re.id)
+                            } label: {
+                                Label("Quitar del día", systemImage: "trash")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.subheadline)
+                            .foregroundStyle(AppTheme.inkSecondary)
+                            .frame(width: 28, height: 28)
                     }
                 }
             }
@@ -542,33 +657,40 @@ struct TrainView: View {
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(AppTheme.bgForest, lineWidth: 1))
 
             // Column headers
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Text("SET")
-                    .frame(width: 24, alignment: .leading)
+                    .frame(width: 26, alignment: .leading)
                 Text(unitLabel)
-                    .frame(width: 62, alignment: .center)
-                Text("REPS")
-                    .frame(width: 48, alignment: .center)
-                Text("RPE")
                     .frame(width: 58, alignment: .center)
+                Text("REPS")
+                    .frame(width: 44, alignment: .center)
+                Text("RPE")
+                    .frame(width: 50, alignment: .center)
                 Text("CAL.")
-                    .frame(width: 30, alignment: .center)
+                    .frame(width: 26, alignment: .center)
                 Spacer()
                 Text("OK")
-                    .frame(width: 26, alignment: .center)
+                    .frame(width: 46, alignment: .trailing)
             }
             .font(.system(size: 9, weight: .bold))
             .foregroundStyle(AppTheme.inkSecondary)
             .padding(.horizontal, 8)
 
-            // Juice Set Rows (#2A2A2A -> Forest #253129 when checked)
+            // Juice Set Rows (#2A2A2A -> Forest #253129 when checked; Amber tint for Aproximación)
             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
-                HStack(spacing: 6) {
-                    Text("\(idx + 1)")
-                        .font(.caption.weight(.bold))
+                let labelText = setBadgeLabel(rows: rows, index: idx)
+                let canDelete = row.isWarmup || workingCount > 1
+
+                HStack(spacing: 5) {
+                    Text(labelText)
+                        .font(.system(size: row.isWarmup ? 10 : 12, weight: .bold))
                         .monospacedDigit()
-                        .foregroundStyle(row.done ? AppTheme.accentGreen : AppTheme.inkSecondary)
-                        .frame(width: 24, alignment: .leading)
+                        .foregroundStyle(
+                            row.isWarmup
+                                ? AppTheme.accentAmber
+                                : (row.done ? AppTheme.accentGreen : AppTheme.inkSecondary)
+                        )
+                        .frame(width: 26, alignment: .leading)
 
                     TextField(
                         store.activeProfile.weightUnit.label,
@@ -580,7 +702,7 @@ struct TrainView: View {
                     .font(.caption.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.inkPrimary)
-                    .frame(width: 62)
+                    .frame(width: 58)
                     .padding(.vertical, 7)
                     .background(AppTheme.bgCard)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -595,26 +717,36 @@ struct TrainView: View {
                     .font(.caption.weight(.bold))
                     .monospacedDigit()
                     .foregroundStyle(AppTheme.inkPrimary)
-                    .frame(width: 48)
+                    .frame(width: 44)
                     .padding(.vertical, 7)
                     .background(AppTheme.bgCard)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                    Menu {
-                        ForEach(rpeSteps, id: \.self) { step in
-                            Button("RPE \(String(format: "%.1f", step))") {
-                                updateSet(re.id, idx) { $0.rpe = step }
-                            }
-                        }
-                    } label: {
-                        Text(String(format: "%.1f", row.rpe))
-                            .font(.caption.weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(row.rpe >= 9.5 ? AppTheme.accentAmber : AppTheme.inkPrimary)
-                            .frame(width: 58)
+                    if row.isWarmup {
+                        Text("APROX")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(AppTheme.accentAmber)
+                            .frame(width: 50)
                             .padding(.vertical, 7)
-                            .background(AppTheme.bgCard)
+                            .background(AppTheme.accentAmber.opacity(0.14))
                             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else {
+                        Menu {
+                            ForEach(rpeSteps, id: \.self) { step in
+                                Button("RPE \(String(format: "%.1f", step))") {
+                                    updateSet(re.id, idx) { $0.rpe = step }
+                                }
+                            }
+                        } label: {
+                            Text(String(format: "%.1f", row.rpe))
+                                .font(.caption.weight(.bold))
+                                .monospacedDigit()
+                                .foregroundStyle(row.rpe >= 9.5 ? AppTheme.accentAmber : AppTheme.inkPrimary)
+                                .frame(width: 50)
+                                .padding(.vertical, 7)
+                                .background(AppTheme.bgCard)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
                     }
 
                     Button {
@@ -625,45 +757,81 @@ struct TrainView: View {
                         Text(row.quality == .clean ? "✓" : "~")
                             .font(.caption.weight(.bold))
                             .foregroundStyle(row.quality == .clean ? AppTheme.accentGreen : AppTheme.accentAmber)
-                            .frame(width: 30, height: 30)
+                            .frame(width: 26, height: 28)
                             .background(AppTheme.bgCard)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     }
 
-                    Spacer()
+                    Spacer(minLength: 2)
 
                     Button {
                         updateSet(re.id, idx) { $0.done.toggle() }
-                        if !row.done && re.restSeconds > 0 {
+                        if !row.done && !row.isWarmup && re.restSeconds > 0 {
                             restDefault = re.restSeconds
                             restSeconds = re.restSeconds
                         }
                     } label: {
                         Image(systemName: row.done ? "checkmark.circle.fill" : "circle")
                             .font(.title3)
-                            .foregroundStyle(row.done ? AppTheme.accentGreen : AppTheme.inkSecondary)
+                            .foregroundStyle(
+                                row.done
+                                    ? (row.isWarmup ? AppTheme.accentAmber : AppTheme.accentGreen)
+                                    : AppTheme.inkSecondary
+                            )
                     }
+
+                    Button {
+                        deleteSet(re.id, at: idx)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(canDelete ? AppTheme.inkSecondary.opacity(0.8) : AppTheme.inkSecondary.opacity(0.25))
+                    }
+                    .disabled(!canDelete)
+                    .accessibilityLabel("Eliminar serie")
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 7)
-                .background(row.done ? AppTheme.bgForest : AppTheme.bgRow)
+                .background(
+                    row.isWarmup
+                        ? AppTheme.accentAmber.opacity(row.done ? 0.16 : 0.08)
+                        : (row.done ? AppTheme.bgForest : AppTheme.bgRow)
+                )
                 .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .stroke(row.done ? AppTheme.accentGreen.opacity(0.45) : Color.clear, lineWidth: 1)
+                        .stroke(
+                            row.isWarmup
+                                ? AppTheme.accentAmber.opacity(0.35)
+                                : (row.done ? AppTheme.accentGreen.opacity(0.45) : Color.clear),
+                            lineWidth: 1
+                        )
                 )
             }
 
-            HStack {
+            HStack(spacing: 6) {
+                Button {
+                    addWarmupSet(for: re, rec: rec)
+                } label: {
+                    Text("+ Aprox.")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(AppTheme.accentAmber)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(AppTheme.accentAmber.opacity(0.14))
+                        .clipShape(Capsule())
+                }
+
                 Button {
                     var list = drafts[re.id] ?? []
-                    let last = list.last
+                    let lastWorking = list.last(where: { !$0.isWarmup })
                     list.append(
                         DraftSetRow(
-                            weight: last?.weight ?? rec.suggestedWeight ?? 0,
-                            reps: last?.reps ?? re.initialRepsPreset ?? rec.minReps,
+                            weight: lastWorking?.weight ?? rec.suggestedWeight ?? 0,
+                            reps: lastWorking?.reps ?? re.initialRepsPreset ?? rec.minReps,
                             rpe: rec.targetRpe,
                             quality: .clean,
+                            isWarmup: false,
                             done: false
                         )
                     )
@@ -717,6 +885,49 @@ struct TrainView: View {
 
     // MARK: - Helpers
 
+    private func setBadgeLabel(rows: [DraftSetRow], index: Int) -> String {
+        let row = rows[index]
+        if row.isWarmup {
+            let wNum = rows[0...index].filter(\.isWarmup).count
+            return "A\(wNum)"
+        } else {
+            let n = rows[0...index].filter { !$0.isWarmup }.count
+            return "\(n)"
+        }
+    }
+
+    private func addWarmupSet(for re: RoutineExercise, rec: ProgressionRecommendation) {
+        var list = drafts[re.id] ?? []
+        let existingWarmups = list.filter(\.isWarmup).count
+        let firstWorkingWeight = list.first(where: { !$0.isWarmup })?.weight ?? rec.suggestedWeight ?? 0
+        let step: Double = store.activeProfile.weightUnit == .lb ? 5.0 : 2.5
+        let ratio: Double = existingWarmups == 0 ? 0.50 : (existingWarmups == 1 ? 0.75 : 0.85)
+        let rawWarmup = firstWorkingWeight * ratio
+        let roundedWarmup = rawWarmup > 0 ? max(0, (rawWarmup / step).rounded() * step) : 0
+        let warmupReps = existingWarmups == 0 ? 8 : (existingWarmups == 1 ? 5 : 3)
+        let warmupRow = DraftSetRow(
+            weight: roundedWarmup,
+            reps: warmupReps,
+            rpe: 6.0,
+            quality: .clean,
+            isWarmup: true,
+            done: false
+        )
+        // Inserta después de los warmups existentes (antes de las series efectivas)
+        list.insert(warmupRow, at: min(existingWarmups, list.count))
+        drafts[re.id] = list
+    }
+
+    private func deleteSet(_ reId: String, at index: Int) {
+        guard var list = drafts[reId], index < list.count else { return }
+        let target = list[index]
+        if !target.isWarmup && list.filter({ !$0.isWarmup }).count <= 1 {
+            return
+        }
+        list.remove(at: index)
+        drafts[reId] = list
+    }
+
     private func targetDurationLabel(_ day: RoutineDay) -> String {
         if let lo = day.targetMinMinutes, let hi = day.targetMaxMinutes {
             return lo == hi ? "\(lo) min" : "\(lo)–\(hi) min"
@@ -724,28 +935,46 @@ struct TrainView: View {
         return "60–90 min"
     }
 
-    private func seedDraftsForActiveDay() {
+    private func buildDefaultRows(for re: RoutineExercise) -> [DraftSetRow] {
+        let rec = store.recommendation(for: re)
+        var list: [DraftSetRow] = []
+        let defaultReps = re.initialRepsPreset ?? rec.minReps
+        for i in 0..<max(1, rec.suggestedSets) {
+            let w = rec.suggestedPerSetWeights.flatMap { i < $0.count ? $0[i] : $0.last } ?? rec.suggestedWeight ?? 0
+            list.append(
+                DraftSetRow(
+                    weight: w,
+                    reps: defaultReps,
+                    rpe: rec.targetRpe,
+                    quality: .clean,
+                    isWarmup: false,
+                    done: false
+                )
+            )
+        }
+        return list
+    }
+
+    private func seedDraftsForActiveDay(preserveExisting: Bool = false) {
         guard let day = store.activeDay else { return }
         var next: [String: [DraftSetRow]] = [:]
         for re in day.exercises {
-            let rec = store.recommendation(for: re)
-            var list: [DraftSetRow] = []
-            let defaultReps = re.initialRepsPreset ?? rec.minReps
-            for i in 0..<max(1, rec.suggestedSets) {
-                let w = rec.suggestedPerSetWeights.flatMap { i < $0.count ? $0[i] : $0.last } ?? rec.suggestedWeight ?? 0
-                list.append(
-                    DraftSetRow(
-                        weight: w,
-                        reps: defaultReps,
-                        rpe: rec.targetRpe,
-                        quality: .clean,
-                        done: false
-                    )
-                )
+            if preserveExisting, let existing = drafts[re.id], !existing.isEmpty {
+                next[re.id] = existing
+            } else {
+                next[re.id] = buildDefaultRows(for: re)
             }
-            next[re.id] = list
         }
         drafts = next
+    }
+
+    /// Reemplaza ÚNICAMENTE las series del ejercicio modificado/añadido, conservando el 100% del progreso del resto del día.
+    private func reseedSingleExercise(routineExerciseId: String) {
+        guard let day = store.activeDay,
+              let updatedRe = day.exercises.first(where: { $0.id == routineExerciseId }) else {
+            return
+        }
+        drafts[routineExerciseId] = buildDefaultRows(for: updatedRe)
     }
 
     private func bindingForSet<T>(_ reId: String, _ idx: Int, keyPath: WritableKeyPath<DraftSetRow, T>) -> Binding<T> {
@@ -768,19 +997,29 @@ struct TrainView: View {
         var logged: [SetLog] = []
         for re in day.exercises {
             let rows = drafts[re.id] ?? []
-            for (idx, row) in rows.enumerated() where row.done && row.reps > 0 {
+            var workingIdx = 0
+            var warmupIdx = 0
+            for row in rows where row.done && row.reps > 0 {
+                let setIndex: Int
+                if row.isWarmup {
+                    warmupIdx += 1
+                    setIndex = warmupIdx
+                } else {
+                    workingIdx += 1
+                    setIndex = workingIdx
+                }
                 logged.append(
                     SetLog(
                         id: "set-\(UUID().uuidString.prefix(8))",
                         routineExerciseId: re.id,
                         exerciseId: re.exerciseId,
-                        setIndex: idx + 1,
-                        type: .working,
+                        setIndex: setIndex,
+                        type: row.isWarmup ? .warmup : .working,
                         weight: row.weight,
                         bodyweight: nil,
                         addedWeight: nil,
                         reps: row.reps,
-                        rpe: row.rpe,
+                        rpe: row.isWarmup ? nil : row.rpe,
                         repQuality: row.quality,
                         durationSeconds: nil,
                         completedAt: now
@@ -796,7 +1035,7 @@ struct TrainView: View {
         )
         stopwatchRunning = false
         stopwatchSeconds = 0
-        seedDraftsForActiveDay()
+        seedDraftsForActiveDay(preserveExisting: false)
     }
 
     private func formatClock(_ sec: Int) -> String {

@@ -303,6 +303,146 @@ final class AppStore {
         notify("Ejercicio cambiado a \"\(newExercise.name)\".")
     }
 
+    func moveRoutineExercise(
+        routineId: String,
+        dayId: String,
+        routineExerciseId: String,
+        direction: Int
+    ) {
+        guard let rIdx = db.routines.firstIndex(where: { $0.id == routineId }),
+              let dIdx = db.routines[rIdx].days.firstIndex(where: { $0.id == dayId }),
+              let eIdx = db.routines[rIdx].days[dIdx].exercises.firstIndex(where: { $0.id == routineExerciseId }) else {
+            return
+        }
+        let target = eIdx + direction
+        guard target >= 0 && target < db.routines[rIdx].days[dIdx].exercises.count else { return }
+        db.routines[rIdx].days[dIdx].exercises.swapAt(eIdx, target)
+        for i in db.routines[rIdx].days[dIdx].exercises.indices {
+            db.routines[rIdx].days[dIdx].exercises[i].order = i + 1
+        }
+        db.routines[rIdx].updatedAt = Date()
+        saveToDisk()
+    }
+
+    @discardableResult
+    func addExerciseToRoutineDay(
+        routineId: String,
+        dayId: String,
+        exercise: Exercise
+    ) -> RoutineExercise? {
+        guard let rIdx = db.routines.firstIndex(where: { $0.id == routineId }),
+              let dIdx = db.routines[rIdx].days.firstIndex(where: { $0.id == dayId }) else {
+            return nil
+        }
+        let nextOrder = db.routines[rIdx].days[dIdx].exercises.count + 1
+        let newRe = RoutineExercise(
+            id: "re-add-\(UUID().uuidString.prefix(8))",
+            exerciseId: exercise.id,
+            customLabel: exercise.name,
+            section: db.routines[rIdx].days[dIdx].exercises.last?.section,
+            order: nextOrder,
+            progression: ProgressionConfig(
+                kind: .dynamicDouble,
+                minSets: 3,
+                maxSets: 3,
+                minReps: 8,
+                maxReps: 12,
+                targetRpe: 8.5,
+                requireCleanReps: true,
+                perSetProgression: true
+            ),
+            weightIncrement: nil,
+            initialWeightKg: nil,
+            initialWeightLb: nil,
+            initialRepsPreset: 10,
+            restSeconds: 90
+        )
+        db.routines[rIdx].days[dIdx].exercises.append(newRe)
+        db.routines[rIdx].updatedAt = Date()
+        saveToDisk()
+        notify("Añadido \"\(exercise.name)\" al día.")
+        return newRe
+    }
+
+    func removeRoutineExercise(
+        routineId: String,
+        dayId: String,
+        routineExerciseId: String
+    ) {
+        guard let rIdx = db.routines.firstIndex(where: { $0.id == routineId }),
+              let dIdx = db.routines[rIdx].days.firstIndex(where: { $0.id == dayId }) else {
+            return
+        }
+        guard db.routines[rIdx].days[dIdx].exercises.count > 1 else {
+            notify("El día debe conservar al menos 1 ejercicio.")
+            return
+        }
+        db.routines[rIdx].days[dIdx].exercises.removeAll { $0.id == routineExerciseId }
+        for i in db.routines[rIdx].days[dIdx].exercises.indices {
+            db.routines[rIdx].days[dIdx].exercises[i].order = i + 1
+        }
+        db.routines[rIdx].updatedAt = Date()
+        saveToDisk()
+        notify("Ejercicio quitado del día.")
+    }
+
+    // MARK: - Weekly Muscle Volume & Suggestions Box
+
+    var weeklyVolumeReport: WeeklyVolumeReport {
+        WeeklyVolumeEngine.evaluate(sessions: profileSessions, exercises: db.exercises)
+    }
+
+    var profileSuggestions: [AppSuggestion] {
+        db.suggestions
+            .filter { $0.profileId == activeProfile.id }
+            .sorted { $0.createdAt > $1.createdAt }
+    }
+
+    var pendingSuggestionsCount: Int {
+        profileSuggestions.filter { !$0.resolved }.count
+    }
+
+    func addSuggestion(category: SuggestionCategory, text: String, contextLabel: String? = nil) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let item = AppSuggestion(
+            id: "sug-\(UUID().uuidString.prefix(8))",
+            profileId: activeProfile.id,
+            category: category,
+            text: trimmed,
+            contextLabel: contextLabel,
+            resolved: false,
+            createdAt: Date()
+        )
+        db.suggestions.insert(item, at: 0)
+        saveToDisk()
+        notify("Sugerencia guardada para la renovación.")
+    }
+
+    func toggleSuggestionResolved(_ suggestionId: String) {
+        guard let idx = db.suggestions.firstIndex(where: { $0.id == suggestionId }) else { return }
+        db.suggestions[idx].resolved.toggle()
+        saveToDisk()
+    }
+
+    func deleteSuggestion(_ suggestionId: String) {
+        db.suggestions.removeAll { $0.id == suggestionId }
+        saveToDisk()
+    }
+
+    func formattedSuggestionsForRenewal() -> String {
+        let pending = profileSuggestions.filter { !$0.resolved }
+        guard !pending.isEmpty else {
+            return "Sin sugerencias pendientes en \(activeProfile.name)."
+        }
+        var lines = ["Sugerencias para renovación (\(activeProfile.name)):"]
+        for (idx, item) in pending.enumerated() {
+            let ctx = item.contextLabel.map { " [\($0)]" } ?? ""
+            lines.append("\(idx + 1). [\(item.category.rawValue)]\(ctx) \(item.text)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     @discardableResult
     func addCustomExercise(name: String, muscleGroup: MuscleGroup, equipment: Equipment) -> Exercise {
         let slug = name
@@ -333,7 +473,7 @@ final class AppStore {
             .filter { $0.completedAt != nil && !$0.isDeload }
             .compactMap { session in
                 let matched = session.sets.filter {
-                    $0.routineExerciseId == routineExercise.id || $0.exerciseId == routineExercise.exerciseId
+                    $0.exerciseId == routineExercise.exerciseId && $0.type != .warmup
                 }
                 return matched.isEmpty ? nil : matched
             }

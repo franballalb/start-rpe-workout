@@ -337,6 +337,24 @@ struct CardioSession: Identifiable, Codable, Hashable {
     }
 }
 
+enum SuggestionCategory: String, Codable, CaseIterable, Identifiable {
+    case bug = "Bug"
+    case improvement = "Mejora"
+    case routine = "Rutina"
+
+    var id: String { rawValue }
+}
+
+struct AppSuggestion: Identifiable, Codable, Hashable {
+    let id: String
+    let profileId: String
+    var category: SuggestionCategory
+    var text: String
+    var contextLabel: String?
+    var resolved: Bool = false
+    var createdAt: Date
+}
+
 struct AppDatabase: Codable {
     var schemaVersion: Int = 5
     var activeProfileId: String
@@ -350,6 +368,7 @@ struct AppDatabase: Codable {
     var inBodyScans: [InBodyScan] = []
     var cardioRoutines: [CardioRoutine] = []
     var cardioSessions: [CardioSession] = []
+    var suggestions: [AppSuggestion] = []
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion
@@ -364,6 +383,7 @@ struct AppDatabase: Codable {
         case inBodyScans
         case cardioRoutines
         case cardioSessions
+        case suggestions
     }
 
     init(
@@ -378,7 +398,8 @@ struct AppDatabase: Codable {
         dietPlans: [DietPlan],
         inBodyScans: [InBodyScan] = [],
         cardioRoutines: [CardioRoutine] = [],
-        cardioSessions: [CardioSession] = []
+        cardioSessions: [CardioSession] = [],
+        suggestions: [AppSuggestion] = []
     ) {
         self.schemaVersion = schemaVersion
         self.activeProfileId = activeProfileId
@@ -392,6 +413,7 @@ struct AppDatabase: Codable {
         self.inBodyScans = inBodyScans
         self.cardioRoutines = cardioRoutines
         self.cardioSessions = cardioSessions
+        self.suggestions = suggestions
     }
 
     init(from decoder: Decoder) throws {
@@ -408,6 +430,7 @@ struct AppDatabase: Codable {
         inBodyScans = try c.decodeIfPresent([InBodyScan].self, forKey: .inBodyScans) ?? []
         cardioRoutines = try c.decodeIfPresent([CardioRoutine].self, forKey: .cardioRoutines) ?? []
         cardioSessions = try c.decodeIfPresent([CardioSession].self, forKey: .cardioSessions) ?? []
+        suggestions = try c.decodeIfPresent([AppSuggestion].self, forKey: .suggestions) ?? []
     }
 }
 

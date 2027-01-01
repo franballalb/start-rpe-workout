@@ -6,6 +6,7 @@ import {
   PROFILE_1_ID,
   PROFILE_2_ID,
 } from '../data/seedProfiles.ts';
+import { evaluateWeeklyMuscleVolume } from '../engine/weeklyVolume.ts';
 import {
   exportAllBackup,
   exportProfileBackup,
@@ -518,5 +519,88 @@ describe('ACSM 2026 Split, Single-Profile Isa Migration & Atomic logSets', () =>
     assert.equal(completed.sets.length, 2);
     assert.equal(completed.sets[0]?.weight, 62.5);
     assert.ok(completed.completedAt);
+  });
+
+  it('reorders and swaps routine exercises cleanly without leaking history across swapped exercises', async () => {
+    const repo = await createSeededRepo();
+    const routines = await repo.listRoutinesByProfile(PROFILE_2_ID);
+    const routine = routines[0]!;
+    const day = routine.days[0]!;
+    const first = day.exercises[0]!;
+    const second = day.exercises[1]!;
+
+    // 1. Log a completed session on the original first exercise
+    const s = await repo.startSession({
+      profileId: PROFILE_2_ID,
+      routineId: routine.id,
+      routineDayId: day.id,
+      unit: 'kg',
+      startedAt: '2027-01-01T10:00:00.000Z',
+    });
+    await repo.logSets(s.id, [
+      {
+        routineExerciseId: first.id,
+        exerciseId: first.exerciseId,
+        setIndex: 1,
+        type: 'warmup',
+        weight: 40,
+        reps: 8,
+      },
+      {
+        routineExerciseId: first.id,
+        exerciseId: first.exerciseId,
+        setIndex: 2,
+        type: 'working',
+        weight: 80,
+        reps: 10,
+        rpe: 8.5,
+      },
+      {
+        routineExerciseId: first.id,
+        exerciseId: first.exerciseId,
+        setIndex: 3,
+        type: 'working',
+        weight: 80,
+        reps: 10,
+        rpe: 8.5,
+      },
+    ]);
+    await repo.completeSession(s.id);
+
+    // 2. Move first exercise down to index 1
+    const moved = await repo.moveRoutineExercise(routine.id, day.id, first.id, 1);
+    const movedDay = moved.days.find((d) => d.id === day.id)!;
+    assert.equal(movedDay.exercises[0]!.id, second.id);
+    assert.equal(movedDay.exercises[1]!.id, first.id);
+
+    // 3. Swap that exercise to a completely different exercise (should NOT inherit 80kg history)
+    const swapped = await repo.swapRoutineExercise(
+      routine.id,
+      day.id,
+      first.id,
+      'ex-flat-press',
+      'Press Plano',
+    );
+    const swappedRe = swapped.days.find((d) => d.id === day.id)!.exercises.find((e) => e.id === first.id)!;
+    assert.equal(swappedRe.exerciseId, 'ex-flat-press');
+    assert.equal(swappedRe.customLabel, 'Press Plano');
+
+    const rec = await repo.getExerciseRecommendation(PROFILE_2_ID, routine.id, day.id, first.id);
+    assert.notEqual(rec.suggestedWeight, 80);
+
+    // 4. Weekly muscle volume counts only working sets (ignores warmup) and surfaces priorities
+    const [allSessions, allExercises] = await Promise.all([
+      repo.listSessionsByProfile(PROFILE_2_ID),
+      repo.listExercises(),
+    ]);
+    const report = evaluateWeeklyMuscleVolume(
+      allSessions,
+      allExercises,
+      '2027-01-01T12:00:00.000Z',
+    );
+    assert.equal(report.totalWorkingSets, 2);
+    assert.equal(report.totalWarmupSets, 1);
+    assert.equal(report.sessionCount, 1);
+    assert.ok(report.nextWeekPriorities.length > 0);
   });
 });

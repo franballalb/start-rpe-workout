@@ -168,7 +168,30 @@ enum DietPDFParser {
         )
     }
 
-    static func computeAdherence(plan: DietPlan?, entry: DailyHealthRecord?) -> (mealsDone: Int, mealsTotal: Int, suppsDone: Int, suppsTotal: Int, waterLiters: Double, waterTarget: Double, isFreeDay: Bool, pct: Int) {
+    /// Vitamina D se toma 1 vez por semana (solo los domingos).
+    static func isSundayOnlySupplement(_ name: String) -> Bool {
+        let norm = name
+            .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+            .lowercased()
+        return norm.contains("vitamina d") || norm.contains("vitamin d")
+    }
+
+    static func isSunday(_ date: Date = Date()) -> Bool {
+        Calendar.current.component(.weekday, from: date) == 1
+    }
+
+    static func dueSupplements(for plan: DietPlan, on date: Date = Date()) -> [String] {
+        let sunday = isSunday(date)
+        return plan.supplements.filter { supp in
+            !isSundayOnlySupplement(supp) || sunday
+        }
+    }
+
+    static func sundayOnlySupplements(for plan: DietPlan) -> [String] {
+        plan.supplements.filter { isSundayOnlySupplement($0) }
+    }
+
+    static func computeAdherence(plan: DietPlan?, entry: DailyHealthRecord?, on date: Date = Date()) -> (mealsDone: Int, mealsTotal: Int, suppsDone: Int, suppsTotal: Int, waterLiters: Double, waterTarget: Double, isFreeDay: Bool, pct: Int) {
         let waterTarget = plan?.waterTargetLiters ?? 2.5
         let water = entry?.waterLiters ?? 0
         let isFree = entry?.isFreeDay ?? false
@@ -177,11 +200,12 @@ enum DietPDFParser {
         }
         let validMealIds = Set(plan.meals.map(\.id))
         let mealsDone = (entry?.completedMealIds ?? []).filter { validMealIds.contains($0) }.count
-        let validSupps = Set(plan.supplements)
+        let dueSupps = dueSupplements(for: plan, on: date)
+        let validSupps = Set(dueSupps)
         let suppsDone = (entry?.completedSupplements ?? []).filter { validSupps.contains($0) }.count
 
         if isFree {
-            return (mealsDone, plan.meals.count, suppsDone, plan.supplements.count, water, waterTarget, true, 100)
+            return (mealsDone, plan.meals.count, suppsDone, dueSupps.count, water, waterTarget, true, 100)
         }
 
         var earned = 0.0
@@ -190,8 +214,8 @@ enum DietPDFParser {
             earned += (Double(mealsDone) / Double(plan.meals.count)) * 65.0
             totalW += 65.0
         }
-        if !plan.supplements.isEmpty {
-            earned += (Double(suppsDone) / Double(plan.supplements.count)) * 20.0
+        if !dueSupps.isEmpty {
+            earned += (Double(suppsDone) / Double(dueSupps.count)) * 20.0
             totalW += 20.0
         }
         if waterTarget > 0 {
@@ -199,7 +223,7 @@ enum DietPDFParser {
             totalW += 15.0
         }
         let pct = totalW > 0 ? Int(((earned / totalW) * 100.0).rounded()) : 0
-        return (mealsDone, plan.meals.count, suppsDone, plan.supplements.count, water, waterTarget, false, pct)
+        return (mealsDone, plan.meals.count, suppsDone, dueSupps.count, water, waterTarget, false, pct)
     }
 
     // MARK: - Helpers

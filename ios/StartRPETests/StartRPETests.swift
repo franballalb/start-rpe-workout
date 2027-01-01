@@ -523,4 +523,75 @@ final class StartRPETests: XCTestCase {
         XCTAssertEqual(labelRes.carbsGrams, 21)
         XCTAssertEqual(labelRes.fatGrams, 7)
     }
+
+    @MainActor
+    func testWeeklyVolumeReorderAddRemoveSuggestionsAndSundayVitaminD() {
+        let store = AppStore(inMemory: true)
+        let routine = store.activeRoutine!
+        let day = store.activeDay!
+        let originalCount = day.exercises.count
+        let firstId = day.exercises[0].id
+        let secondId = day.exercises[1].id
+
+        // 1. Reordenar ejercicios del día
+        store.moveRoutineExercise(routineId: routine.id, dayId: day.id, routineExerciseId: firstId, direction: 1)
+        XCTAssertEqual(store.activeDay?.exercises[0].id, secondId)
+        XCTAssertEqual(store.activeDay?.exercises[1].id, firstId)
+
+        // 2. Añadir y quitar ejercicio del día
+        let catalogEx = store.db.exercises.first { $0.id == "ex-flat-press" }!
+        let added = store.addExerciseToRoutineDay(routineId: routine.id, dayId: day.id, exercise: catalogEx)
+        XCTAssertNotNil(added)
+        XCTAssertEqual(store.activeDay?.exercises.count, originalCount + 1)
+        store.removeRoutineExercise(routineId: routine.id, dayId: day.id, routineExerciseId: added!.id)
+        XCTAssertEqual(store.activeDay?.exercises.count, originalCount)
+
+        // 3. Recuento semanal ignora warmup sets y prioriza grupos menos trabajados
+        let now = Date()
+        let sets: [SetLog] = [
+            SetLog(id: "w1", routineExerciseId: firstId, exerciseId: "ex-flat-press", setIndex: 1, type: .warmup, weight: 95, reps: 8, rpe: nil, completedAt: now),
+            SetLog(id: "s1", routineExerciseId: firstId, exerciseId: "ex-flat-press", setIndex: 2, type: .working, weight: 185, reps: 8, rpe: 8.5, completedAt: now),
+            SetLog(id: "s2", routineExerciseId: firstId, exerciseId: "ex-flat-press", setIndex: 3, type: .working, weight: 185, reps: 8, rpe: 8.5, completedAt: now),
+        ]
+        store.saveWorkoutSession(day: store.activeDay!, routine: routine, sets: sets, elapsedSeconds: 2400)
+        let report = store.weeklyVolumeReport
+        XCTAssertEqual(report.totalWorkingSets, 2)
+        XCTAssertEqual(report.totalWarmupSets, 1)
+        XCTAssertEqual(report.muscleStats.first { $0.muscleGroup == .chest }?.workingSets, 2)
+        XCTAssertFalse(report.nextWeekPriorities.isEmpty)
+
+        // 4. Caja de sugerencias y formato de exportación para renovación
+        store.addSuggestion(text: "Agregar temporizador automático", category: .mejora)
+        XCTAssertEqual(store.pendingSuggestionsCount, 1)
+        XCTAssertTrue(store.formattedSuggestionsForRenewal().contains("Agregar temporizador automático"))
+        if let firstSug = store.profileSuggestions.first {
+            store.toggleSuggestionResolved(firstSug.id)
+            XCTAssertEqual(store.pendingSuggestionsCount, 0)
+            store.deleteSuggestion(firstSug.id)
+            XCTAssertTrue(store.profileSuggestions.isEmpty)
+        }
+
+        // 5. Vitamina D: solo se contabiliza los domingos en adherencia (Perfil 1)
+        let diet = store.activeDietPlan!
+        let monday = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2027, month: 1, day: 4, hour: 12))!
+        let sunday = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2027, month: 1, day: 3, hour: 12))!
+        XCTAssertFalse(DietPDFParser.isSunday(monday))
+        XCTAssertTrue(DietPDFParser.isSunday(sunday))
+        let mondayDue = DietPDFParser.dueSupplements(for: diet, on: monday)
+        let sundayDue = DietPDFParser.dueSupplements(for: diet, on: sunday)
+        XCTAssertFalse(mondayDue.contains { DietPDFParser.isSundayOnlySupplement($0) })
+        XCTAssertTrue(sundayDue.contains { DietPDFParser.isSundayOnlySupplement($0) })
+
+        let allDailyDone = DailyHealthRecord(
+            id: "h-mon",
+            profileId: SeedData.profile1Id,
+            dateKey: "2027-01-04",
+            waterLiters: diet.waterTargetLiters,
+            completedMealIds: diet.meals.map(\.id),
+            completedSupplementNames: mondayDue,
+            updatedAt: monday
+        )
+        XCTAssertEqual(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: monday), 100)
+        XCTAssertLessThan(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: sunday), 100)
+    }
 }
