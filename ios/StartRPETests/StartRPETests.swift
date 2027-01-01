@@ -561,7 +561,7 @@ final class StartRPETests: XCTestCase {
         XCTAssertFalse(report.nextWeekPriorities.isEmpty)
 
         // 4. Caja de sugerencias y formato de exportación para renovación
-        store.addSuggestion(text: "Agregar temporizador automático", category: .mejora)
+        store.addSuggestion(category: .improvement, text: "Agregar temporizador automático")
         XCTAssertEqual(store.pendingSuggestionsCount, 1)
         XCTAssertTrue(store.formattedSuggestionsForRenewal().contains("Agregar temporizador automático"))
         if let firstSug = store.profileSuggestions.first {
@@ -586,12 +586,12 @@ final class StartRPETests: XCTestCase {
             id: "h-mon",
             profileId: SeedData.profile1Id,
             dateKey: "2027-01-04",
-            waterLiters: diet.waterTargetLiters,
             completedMealIds: diet.meals.map(\.id),
-            completedSupplementNames: mondayDue,
+            completedSupplements: mondayDue,
+            waterLiters: diet.waterTargetLiters,
             updatedAt: monday
         )
-        XCTAssertEqual(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: monday), 100)
-        XCTAssertLessThan(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: sunday), 100)
+        XCTAssertEqual(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: monday).pct, 100)
+        XCTAssertLessThan(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: sunday).pct, 100)
     }
 }
