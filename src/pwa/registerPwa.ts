@@ -93,7 +93,19 @@ export async function registerServiceWorker(
   }
 
   try {
-    const registration = await navigator.serviceWorker.register(swUrl, { scope: './' });
+    const registration = await navigator.serviceWorker.register(swUrl, {
+      scope: './',
+      updateViaCache: 'none',
+    });
+    void registration.update().catch(() => undefined);
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void registration.update().catch(() => undefined);
+        }
+      });
+    }
 
     const triggerUpdate = (worker: ServiceWorker | null) => {
       if (!worker) return;
