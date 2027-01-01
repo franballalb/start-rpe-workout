@@ -121,12 +121,24 @@ final class AppStore {
                     decoded.schemaVersion = 5
                     migrated = true
                 }
+                if decoded.schemaVersion < 6 {
+                    // Inserta automáticamente la sesión Day 3 - Pull & Bíceps del 31 Dic 2026 en Perfil 1 (idempotente)
+                    let dec31 = SeedData.createDay3Dec31Session(profileId: SeedData.profile1Id)
+                    if !decoded.sessions.contains(where: { $0.id == dec31.id }) {
+                        decoded.sessions.insert(dec31, at: 0)
+                        decoded.sessions.sort { $0.startedAt > $1.startedAt }
+                    }
+                    decoded.schemaVersion = 6
+                    migrated = true
+                }
                 self.db = decoded
                 if migrated {
                     saveToDisk()
                 }
             } else {
-                self.db = SeedData.createInitialDatabase()
+                var initial = SeedData.createInitialDatabase()
+                initial.sessions.insert(SeedData.createDay3Dec31Session(profileId: SeedData.profile1Id), at: 0)
+                self.db = initial
                 saveToDisk()
             }
         }

@@ -79,7 +79,7 @@ enum SeedData {
         )
 
         return AppDatabase(
-            schemaVersion: 5,
+            schemaVersion: 6,
             activeProfileId: profile1Id,
             profiles: [p1, p2],
             exercises: baseExerciseCatalog,
@@ -92,6 +92,63 @@ enum SeedData {
             cardioRoutines: createInitialCardioRoutines(profileId: profile1Id, now: now)
                 + createInitialCardioRoutines(profileId: profile2Id, now: now),
             cardioSessions: []
+        )
+    }
+
+    /// Sesión registrada el 31 Dic 2026 (Day 3 - Pull & Bíceps) mientras la app esperaba renovación de Xcode.
+    static func createDay3Dec31Session(profileId: String = profile1Id) -> WorkoutSession {
+        let cal = Calendar.current
+        let startedAt = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 12, minute: 0))
+            ?? Date(timeIntervalSince1970: 1_798_740_000)
+        let completedAt = startedAt.addingTimeInterval(3900)
+
+        func workingSet(_ id: String, re: String, ex: String, idx: Int, w: Double, reps: Int, rpe: Double) -> SetLog {
+            SetLog(
+                id: id,
+                routineExerciseId: re,
+                exerciseId: ex,
+                setIndex: idx,
+                type: .working,
+                weight: w,
+                reps: reps,
+                rpe: rpe,
+                repQuality: .clean,
+                completedAt: completedAt
+            )
+        }
+
+        return WorkoutSession(
+            id: "session-2026-12-31-day3",
+            profileId: profileId,
+            routineId: "routine-beast-slayer-\(profileId)",
+            routineDayId: "day-bs-3",
+            routineDayName: "Day 3 - Pull & Bíceps",
+            startedAt: startedAt,
+            completedAt: completedAt,
+            unit: .lb,
+            isDeload: false,
+            elapsedSeconds: nil,
+            notes: "Registrado el 31 Dic 2026",
+            sets: [
+                workingSet("d3-1-1", re: "re-bs3-one-arm-row", ex: "ex-one-arm-db-row", idx: 1, w: 55, reps: 8, rpe: 8.5),
+                workingSet("d3-1-2", re: "re-bs3-one-arm-row", ex: "ex-one-arm-db-row", idx: 2, w: 55, reps: 10, rpe: 8.5),
+                workingSet("d3-1-3", re: "re-bs3-one-arm-row", ex: "ex-one-arm-db-row", idx: 3, w: 55, reps: 10, rpe: 8.5),
+                workingSet("d3-2-1", re: "re-bs3-diag-pulldown", ex: "ex-diagonal-pulldown", idx: 1, w: 135, reps: 8, rpe: 8.5),
+                workingSet("d3-2-2", re: "re-bs3-diag-pulldown", ex: "ex-diagonal-pulldown", idx: 2, w: 135, reps: 10, rpe: 8.5),
+                workingSet("d3-2-3", re: "re-bs3-diag-pulldown", ex: "ex-diagonal-pulldown", idx: 3, w: 135, reps: 10, rpe: 8.5),
+                workingSet("d3-3-1", re: "re-bs3-rev-pec-deck", ex: "ex-reverse-pec-deck", idx: 1, w: 100, reps: 8, rpe: 8.5),
+                workingSet("d3-3-2", re: "re-bs3-rev-pec-deck", ex: "ex-reverse-pec-deck", idx: 2, w: 100, reps: 8, rpe: 8.5),
+                workingSet("d3-3-3", re: "re-bs3-rev-pec-deck", ex: "ex-reverse-pec-deck", idx: 3, w: 100, reps: 8, rpe: 8.5),
+                workingSet("d3-4-1", re: "re-bs3-preacher-curl", ex: "ex-preacher-curl", idx: 1, w: 70, reps: 7, rpe: 9.5),
+                workingSet("d3-4-2", re: "re-bs3-preacher-curl", ex: "ex-preacher-curl", idx: 2, w: 70, reps: 8, rpe: 9.5),
+                workingSet("d3-4-3", re: "re-bs3-preacher-curl", ex: "ex-preacher-curl", idx: 3, w: 60, reps: 10, rpe: 8.5),
+                workingSet("d3-5a-1", re: "re-bs3-hammer-curl", ex: "ex-hammer-curl", idx: 1, w: 35, reps: 10, rpe: 8.5),
+                workingSet("d3-5a-2", re: "re-bs3-hammer-curl", ex: "ex-hammer-curl", idx: 2, w: 40, reps: 7, rpe: 9.0),
+                workingSet("d3-5a-3", re: "re-bs3-hammer-curl", ex: "ex-hammer-curl", idx: 3, w: 40, reps: 8, rpe: 9.0),
+                workingSet("d3-5b-1", re: "re-bs3-leg-raises", ex: "ex-leg-raises", idx: 1, w: 0, reps: 12, rpe: 8.5),
+                workingSet("d3-5b-2", re: "re-bs3-leg-raises", ex: "ex-leg-raises", idx: 2, w: 0, reps: 12, rpe: 8.5),
+                workingSet("d3-5b-3", re: "re-bs3-leg-raises", ex: "ex-leg-raises", idx: 3, w: 0, reps: 12, rpe: 8.5),
+            ]
         )
     }
 

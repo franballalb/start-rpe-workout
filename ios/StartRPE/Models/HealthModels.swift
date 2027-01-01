@@ -356,7 +356,7 @@ struct AppSuggestion: Identifiable, Codable, Hashable {
 }
 
 struct AppDatabase: Codable {
-    var schemaVersion: Int = 5
+    var schemaVersion: Int = 6
     var activeProfileId: String
     var profiles: [UserProfile]
     var exercises: [Exercise]
@@ -387,7 +387,7 @@ struct AppDatabase: Codable {
     }
 
     init(
-        schemaVersion: Int = 5,
+        schemaVersion: Int = 6,
         activeProfileId: String,
         profiles: [UserProfile],
         exercises: [Exercise],

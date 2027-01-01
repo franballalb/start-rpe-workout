@@ -594,4 +594,18 @@ final class StartRPETests: XCTestCase {
         XCTAssertEqual(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: monday).pct, 100)
         XCTAssertLessThan(DietPDFParser.computeAdherence(plan: diet, entry: allDailyDone, on: sunday).pct, 100)
     }
+
+    func testDay3Dec31SessionSeedAndVolume() {
+        let session = SeedData.createDay3Dec31Session(profileId: SeedData.profile1Id)
+        XCTAssertEqual(session.id, "session-2026-12-31-day3")
+        XCTAssertEqual(session.routineDayId, "day-bs-3")
+        XCTAssertEqual(session.sets.count, 18)
+        let evalDate = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 12))!
+        let report = WeeklyVolumeEngine.evaluate(sessions: [session], exercises: SeedData.baseExerciseCatalog, now: evalDate)
+        XCTAssertEqual(report.totalWorkingSets, 18)
+        XCTAssertEqual(report.muscleStats.first { $0.muscleGroup == .back }?.workingSets, 6)
+        XCTAssertEqual(report.muscleStats.first { $0.muscleGroup == .biceps }?.workingSets, 6)
+        XCTAssertEqual(report.muscleStats.first { $0.muscleGroup == .rearDelts }?.workingSets, 3)
+        XCTAssertEqual(report.muscleStats.first { $0.muscleGroup == .abs }?.workingSets, 3)
+    }
 }
